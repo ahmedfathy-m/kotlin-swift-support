@@ -87,6 +87,7 @@ data class CleanNamingScanResult(
     val typeRenames: List<SwiftTypeRename> = emptyList(),
     val memberPropertyRenames: Map<Pair<String, String>, String> = emptyMap(),
     val memberFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName> = emptyMap(),
+    val topLevelSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName> = emptyMap(),
     val topLevelFiles: List<TopLevelFileDecl> = emptyList(),
     val swiftNameCount: Int = 0,
     val errors: List<SwiftNameValidationError> = emptyList(),

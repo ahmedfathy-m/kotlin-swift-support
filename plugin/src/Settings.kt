@@ -103,6 +103,9 @@ interface Settings {
 
     /** Configuration for preserving Kotlin KDoc (`/** ... */`) comments as Swift DocC (`///`) comments. */
     val kdoc: KDocSettings
+
+    /** Configuration for bridging Kotlin `suspend` functions to cancellable Swift `async` / `async throws` functions. */
+    val suspendFunctions: SuspendFunctionsSettings
 }
 
 @Configurable
@@ -282,4 +285,17 @@ interface KDocSettings {
      * functions, convenience `init(...)` / `copy(...)`, Flows, and top-level declarations.
      */
     val enabled: Boolean get() = true
+}
+
+@Configurable
+interface SuspendFunctionsSettings {
+    /**
+     * Generates a Kotlin `Job`-handle bridge (`KotlinSwiftSuspendBridge.kt`) and Swift
+     * `withTaskCancellationHandler` wrappers (`KotlinSuspendFunctions.swift`) for public Kotlin
+     * `suspend` functions so cancelling a Swift `Task` immediately cancels the Kotlin coroutine.
+     */
+    val enabled: Boolean get() = true
+
+    /** Simple names, relative qualified names, or fully-qualified names of types or top-level files/functions to exclude. */
+    val exclude: List<String> get() = emptyList()
 }

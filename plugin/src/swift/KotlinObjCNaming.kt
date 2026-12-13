@@ -164,6 +164,32 @@ internal object KotlinObjCNaming {
     }
 
     /**
+     * Computes the Objective-C selector and completion-handler parameter label emitted by
+     * Kotlin/Native for a `suspend` function.
+     *
+     * Examples:
+     * - `suspend fun ping()` -> `("pingWithCompletionHandler:", "completionHandler")`
+     * - `suspend fun initSession()` -> `("doInitSessionWithCompletionHandler:", "completionHandler")`
+     * - `suspend fun fetch(id: Long)` -> `("fetchId:completionHandler:", "completionHandler")`
+     * - `suspend fun send(completionHandler: String)` -> `("sendCompletionHandler:completionHandler_:", "completionHandler_")`
+     */
+    fun suspendObjcSelector(kotlinMethodName: String, paramNames: List<String>): Pair<String, String> {
+        val base = objcMethodName(kotlinMethodName)
+        var completionLabel = "completionHandler"
+        while (completionLabel in paramNames) {
+            completionLabel += "_"
+        }
+        val selector = if (paramNames.isEmpty()) {
+            "${base}With${completionLabel.replaceFirstChar { it.uppercaseChar() }}:"
+        } else {
+            val first = paramNames.first().replaceFirstChar { it.uppercaseChar() }
+            val rest = paramNames.drop(1).joinToString("") { "$it:" }
+            "$base$first:$rest$completionLabel:"
+        }
+        return selector to completionLabel
+    }
+
+    /**
      * Maps a Kotlin type reference to its Swift type as exposed by Kotlin/Native Objective-C interop,
      * optionally substituting hidden sealed types (and subtypes) with their generated Swift enums.
      *

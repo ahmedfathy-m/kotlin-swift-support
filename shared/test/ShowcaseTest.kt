@@ -13,14 +13,22 @@ import com.fathy.showcase.primitives.MetricsSnapshot
 import com.fathy.showcase.sealed.LoadingState
 import com.fathy.showcase.sealed.NetworkError
 import com.fathy.showcase.sealed.SealedDemoHelper
+import com.fathy.showcase.suspendfn.DemoArticleRepository
+import com.fathy.showcase.suspendfn.fetchRemoteGreeting
+import com.fathy.showcase.valueclasses.EventID
 import com.fathy.showcase.valueclasses.MoneyEGP
 import com.fathy.showcase.valueclasses.SeatCode
 import com.fathy.showcase.valueclasses.TicketReservation
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 
@@ -63,5 +71,26 @@ class ShowcaseTest {
         stream.increment(3L)
         assertEquals(3L, stream.state.value.count)
         assertEquals(listOf(3L, 2L, 1L, 0L), stream.countdown(3L).toList())
+    }
+
+    @Test
+    fun `suspend repository supports cooperative cancellation, refined models, and errors`() = runTest {
+        val repo = DemoArticleRepository()
+        assertEquals(2, repo.fetchCatalog(limit = 2).size)
+        assertNotNull(repo.findArticle(EventID(1L)))
+        assertEquals(1, repo.loadArticlesForPriority(Priority.CRITICAL).size)
+        assertTrue(repo.initSession())
+        assertEquals("Hello from cancellable Kotlin coroutine, KMP!", fetchRemoteGreeting("KMP"))
+
+        val job = async { repo.runCancellableJob(durationMillis = 5_000L) }
+        delay(200L)
+        job.cancelAndJoin()
+        assertEquals(1L, repo.cancellationCount)
+        assertEquals(0L, repo.completedCount)
+
+        assertFailsWith<IllegalStateException> {
+            repo.simulateFailure(shouldFail = true)
+        }
+        assertEquals("Recovered cleanly", repo.simulateFailure(shouldFail = false))
     }
 }

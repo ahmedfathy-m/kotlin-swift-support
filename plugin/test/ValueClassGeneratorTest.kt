@@ -264,5 +264,6 @@ class ValueClassGeneratorTest {
             override val exclude: List<String> = valueClassesExclude
         }
         override val kdoc: KDocSettings = object : KDocSettings {}
+        override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {}
     }
 }

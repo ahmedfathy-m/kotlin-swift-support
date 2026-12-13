@@ -24,6 +24,9 @@ struct ShowcaseHomeView: View {
                     NavigationLink("Flows → AsyncSequence") {
                         FlowsShowcaseView()
                     }
+                    NavigationLink("Cancellable suspend → async throws") {
+                        SuspendFunctionsShowcaseView()
+                    }
                     NavigationLink("Primitives & 64-bit Unboxing") {
                         PrimitivesShowcaseView()
                     }

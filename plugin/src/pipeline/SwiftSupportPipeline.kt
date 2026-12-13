@@ -18,6 +18,7 @@ import com.fathy.kotlinswiftsupport.parser.KotlinEnumParser
 import com.fathy.kotlinswiftsupport.parser.ScannedSource
 import com.fathy.kotlinswiftsupport.parser.SealedMemberParser
 import com.fathy.kotlinswiftsupport.parser.SealedTypeParser
+import com.fathy.kotlinswiftsupport.parser.SuspendFunctionParser
 import com.fathy.kotlinswiftsupport.parser.ValueClassParser
 import com.fathy.kotlinswiftsupport.swift.ApiNotesBuilder
 import com.fathy.kotlinswiftsupport.swift.ConstructorCopyGenerator
@@ -31,6 +32,7 @@ import com.fathy.kotlinswiftsupport.swift.KotlinEnumGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
 import com.fathy.kotlinswiftsupport.swift.SealedEnumGenerator
 import com.fathy.kotlinswiftsupport.swift.SendableGenerator
+import com.fathy.kotlinswiftsupport.swift.SuspendFunctionGenerator
 import com.fathy.kotlinswiftsupport.swift.SwiftSupportRuntimeGenerator
 import com.fathy.kotlinswiftsupport.swift.TopLevelGenerator
 import com.fathy.kotlinswiftsupport.swift.ValueClassGenerator
@@ -69,6 +71,7 @@ class SwiftSupportPipeline(
     private val immutableValidator = ImmutableValidator()
     private val cleanNamingParser = CleanNamingParser()
     private val kdocParser = KDocParser()
+    private val suspendParser = SuspendFunctionParser()
 
     fun run(
         moduleRootDir: Path,
@@ -91,6 +94,8 @@ class SwiftSupportPipeline(
                 annotationName = settings.cleanNaming.annotationName,
                 bridgeTopLevel = settings.cleanNaming.bridgeTopLevel && settings.generateSwift,
                 exclude = cleanNamingExcludes,
+                allowSuspendSwiftName = settings.suspendFunctions.enabled,
+                bridgeSuspendTopLevel = settings.suspendFunctions.enabled && settings.generateSwift,
             ).also { result ->
                 if (result.errors.isNotEmpty()) throw SwiftNameValidationException(result.errors)
             }
@@ -525,6 +530,58 @@ class SwiftSupportPipeline(
             }
         } else if (kotlinGeneratedDir != null && kotlinGeneratedDir.exists()) {
             kotlinGeneratedDir.resolve("KotlinSwiftFlowBridge.kt").deleteIfExists()
+        }
+
+        if (settings.suspendFunctions.enabled) {
+            val suspendScan = suspendParser.parseSources(
+                sources = scannedSources,
+                exclude = settings.suspendFunctions.exclude.toSet(),
+                memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
+                topLevelSuspendFunctionRenames = cleanNamingResult.topLevelSuspendFunctionRenames,
+            )
+            val hiddenSealedSubtypeFqNames = if (hideSealed) {
+                filteredHierarchies.flatMap { h -> h.subtypes.map { it.fqName } }.toSet()
+            } else {
+                emptySet()
+            }
+            val suspendArtifacts = SuspendFunctionGenerator(
+                objcPrefix = objcPrefix,
+                bitSize = bitSize,
+                refinePrimitives = refinePrimitives,
+                generateDefaultArgs = generateDefaultArgs,
+                flowsEnabled = settings.flows.enabled,
+                foundationConfig = foundationConfig,
+                foundationExcludes = foundationExcludes,
+                stripDoPrefix = stripDoPrefix,
+                cleanNamingExcludes = cleanNamingExcludes,
+                bridgeTopLevelFacadeHide = cleanNamingEnabled && settings.cleanNaming.bridgeTopLevel,
+            ).generate(
+                scanResult = suspendScan,
+                hierarchies = filteredHierarchies,
+                interfaceNames = parsedSealed.interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                hiddenSealedSubtypeFqNames = hiddenSealedSubtypeFqNames,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                renamedTypeMap = renamedTypeMap,
+                valueClassMap = valueClassMap,
+                apiNotes = apiNotes,
+                usedFoundationTypes = usedFoundationTypes,
+                useKotlinxDatetimeInstant = useKotlinxDatetimeInstant,
+                kdoc = kdocIndex,
+            )
+            suspendArtifacts.swiftFile?.let { generated += it }
+            if (kotlinGeneratedDir != null) {
+                val suspendBridgePath = kotlinGeneratedDir.resolve(suspendArtifacts.kotlinBridgeFileName)
+                if (suspendArtifacts.kotlinBridgeContent != null) {
+                    kotlinGeneratedDir.createDirectories()
+                    writeIfChanged(suspendBridgePath, suspendArtifacts.kotlinBridgeContent)
+                } else {
+                    suspendBridgePath.deleteIfExists()
+                }
+            }
+        } else if (kotlinGeneratedDir != null && kotlinGeneratedDir.exists()) {
+            kotlinGeneratedDir.resolve(SuspendFunctionGenerator.KOTLIN_BRIDGE_FILE_NAME).deleteIfExists()
         }
 
         if (kotlinGeneratedDir != null) {

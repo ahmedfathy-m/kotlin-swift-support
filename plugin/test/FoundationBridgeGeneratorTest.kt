@@ -395,5 +395,6 @@ class FoundationBridgeGeneratorTest {
         override val cleanNaming: CleanNamingSettings = object : CleanNamingSettings {}
         override val valueClasses: ValueClassesSettings = object : ValueClassesSettings {}
         override val kdoc: KDocSettings = object : KDocSettings {}
+        override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {}
     }
 }

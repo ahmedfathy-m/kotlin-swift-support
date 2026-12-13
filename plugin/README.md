@@ -95,8 +95,15 @@ Restores compile-time type safety for public, non-generic Kotlin `value class` (
 ### KDoc -> Swift DocC (`///`) Preservation (`kdoc`)
 Captures KDoc (`/** ... */`) comments from scanned Kotlin sources and emits formatted Swift DocC (`///`) documentation comments across all generated Swift declarations so Xcode Quick Help and autocomplete preserve Kotlin docs (`KotlinModules.swiftdoc` is bundled automatically by `apply-to-framework.sh`):
 
-- **Covered declarations:** Sealed enums and cases, bridged Kotlin `enum class`es and entries, `value class` structs and underlying/body members, refined properties and functions (including `@property` / `@param` tag fallback from enclosing classes), `convenience init(...)` and `data class` `copy(...)`, Flows (including inherited Flow properties from base classes like `BaseViewModel`), and top-level functions/properties.
+- **Covered declarations:** Sealed enums and cases, bridged Kotlin `enum class`es and entries, `value class` structs and underlying/body members, refined properties and functions (including `@property` / `@param` tag fallback from enclosing classes), `convenience init(...)` and `data class` `copy(...)`, Flows (including inherited Flow properties from base classes like `BaseViewModel`), cancellable `suspend` functions, and top-level functions/properties.
 - **DocC translation:** Converts KDoc inline links (`[Symbol]` -> `` `Symbol` ``, `[label][Symbol]` -> ``label (`Symbol`)``) while keeping Markdown links (`[text](url)`), inline backticks, and fenced code blocks untouched; translates `@param`, `@return`/`@returns`, `@throws`/`@exception`, `@see`, `@deprecated`, and `@since` into Swift DocC callouts (`- Parameter:` / `- Parameters:`, `- Returns:`, `- Throws:`, `- SeeAlso:`, `- Note:`).
+
+### Cancellable `suspend` Functions -> Swift `async throws` (`suspendFunctions`)
+Replaces Kotlin/Native's non-cancellable Objective-C `completionHandler` export for public Kotlin `suspend` functions with cooperative, cancellable Swift `async throws` wrappers (`KotlinSuspendFunctions.swift` + on-demand `KotlinSwiftSuspendBridge.kt` + `KotlinModules.apinotes`):
+
+- **On-demand Kotlin cancellation bridge (`KotlinSwiftSuspendBridge.kt`):** Emitted into `generated.sources` ONLY when at least one `suspend` function is bridged (and deleted when unused). Launches each `suspend` call inside a `CoroutineScope(SupervisorJob() + Dispatchers.Default)` and returns a `KotlinSwiftSuspendHandle` wrapping the `Job`, using both `try`/`catch` and `job.invokeOnCompletion` to guarantee single-shot settlement even when cancelled before dispatch.
+- **Cooperative Swift `withTaskCancellationHandler` wrappers (`KotlinSuspendFunctions.swift`):** Hides Kotlin/Native's raw `...WithCompletionHandler:` / `...completionHandler:` selectors in `KotlinModules.apinotes` and exposes exact-name `async throws` methods on classes, interfaces, objects, hidden Kotlin enums, hidden sealed enums, bridged `value class` structs, and top-level functions. Cancelling a Swift `Task` or SwiftUI `.task` immediately invokes `handle.cancel()`, running Kotlin's `CancellationException` / `finally` cleanup before resuming Swift with `CancellationError()`. Other Kotlin `Throwable`s are delivered as Swift `Error` via `throwable.asError()`.
+- **Full interop integration:** Refines parameter and return types (primitives & bit-size integers, Optionals, collections, native Swift enums, sealed enums, Foundation types, `value class` wrappers, and `Flow`/`StateFlow`/`SharedFlow` returns), preserves Kotlin default parameter values, strips ARC `do*` prefixes, supports `@SwiftName("...")`, deduplicates `override suspend fun` wrappers on subclasses whose base already emits them, and preserves KDoc comments as Swift DocC.
 
 ## Configuration
 
@@ -165,6 +172,9 @@ plugins:
       exclude: []
     kdoc:
       enabled: true
+    suspendFunctions:
+      enabled: true
+      exclude: []
 ```
 
 ## Framework Injection (Read-Only Swift Overlay)

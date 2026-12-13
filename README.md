@@ -15,6 +15,7 @@ A Kotlin Toolchain (`jvm/amper-plugin`) plugin that bridges Kotlin Multiplatform
 - **Clean naming & top-level bridging (`cleanNaming` + `@SwiftName`):** Module-level Swift functions/properties (hiding `*Kt` facades), Objective-C ARC `do*` prefix stripping, and compile-time-validated `@SwiftName("...")` with custom argument labels.
 - **Kotlin `value class` → Type-safe Swift `struct`s (`valueClasses`):** `RawRepresentable, Hashable, Sendable, CustomStringConvertible` wrapper structs with forwarded body properties/methods and full collection/nullable/generic bridging.
 - **KDoc → Swift DocC (`///`) preservation (`kdoc`):** Translates Kotlin KDoc comments and tags (`@param`, `@property`, `@return`, `@throws`, `@see`, `@deprecated`, `@since`, `[Symbol]` links) into Swift DocC comments compiled into `KotlinModules.swiftdoc`.
+- **Cancellable `suspend` functions (`suspendFunctions`):** Bridges Kotlin `suspend` functions to cancellable Swift `async throws` wrappers (`KotlinSuspendFunctions.swift` + on-demand `KotlinSwiftSuspendBridge.kt`) using `withTaskCancellationHandler`, immediately cancelling the underlying Kotlin coroutine when a Swift `Task` / `.task` is cancelled while applying full type refinement, defaults, `@SwiftName`, and DocC docs.
 
 See [plugin/README.md](plugin/README.md) for full configuration reference and [ROADMAP.md](ROADMAP.md) for upcoming features.
 

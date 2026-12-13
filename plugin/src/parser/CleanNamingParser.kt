@@ -25,10 +25,13 @@ internal class CleanNamingParser {
         annotationName: String = "SwiftName",
         bridgeTopLevel: Boolean = true,
         exclude: Set<String> = emptySet(),
+        allowSuspendSwiftName: Boolean = true,
+        bridgeSuspendTopLevel: Boolean = false,
     ): CleanNamingScanResult {
         val typeRenames = mutableListOf<SwiftTypeRename>()
         val memberPropertyRenames = linkedMapOf<Pair<String, String>, String>()
         val memberFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
+        val topLevelSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
         val topLevelFiles = mutableListOf<TopLevelFileDecl>()
         val errors = mutableListOf<SwiftNameValidationError>()
         var swiftNameCount = 0
@@ -41,11 +44,14 @@ internal class CleanNamingParser {
                 annotationName = annotationName,
                 bridgeTopLevel = bridgeTopLevel,
                 exclude = exclude,
+                allowSuspendSwiftName = allowSuspendSwiftName,
+                bridgeSuspendTopLevel = bridgeSuspendTopLevel,
             )
             val fileResult = fileScanner.parseFile()
             typeRenames += fileResult.typeRenames
             memberPropertyRenames.putAll(fileResult.memberPropertyRenames)
             memberFunctionRenames.putAll(fileResult.memberFunctionRenames)
+            topLevelSuspendFunctionRenames.putAll(fileResult.topLevelSuspendFunctionRenames)
             fileResult.topLevelFile?.let { topLevelFiles += it }
             swiftNameCount += fileResult.swiftNameCount
             errors += fileResult.errors
@@ -55,6 +61,7 @@ internal class CleanNamingParser {
             typeRenames = typeRenames.sortedBy { it.fqName },
             memberPropertyRenames = memberPropertyRenames,
             memberFunctionRenames = memberFunctionRenames,
+            topLevelSuspendFunctionRenames = topLevelSuspendFunctionRenames,
             topLevelFiles = topLevelFiles.sortedBy { it.facadeClassName },
             swiftNameCount = swiftNameCount,
             errors = errors,
@@ -134,6 +141,7 @@ private data class SingleFileCleanNamingResult(
     val typeRenames: List<SwiftTypeRename>,
     val memberPropertyRenames: Map<Pair<String, String>, String>,
     val memberFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
+    val topLevelSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
     val topLevelFile: TopLevelFileDecl?,
     val swiftNameCount: Int,
     val errors: List<SwiftNameValidationError>,
@@ -145,6 +153,8 @@ private class SingleFileCleanNamingScanner(
     private val annotationName: String,
     private val bridgeTopLevel: Boolean,
     private val exclude: Set<String>,
+    private val allowSuspendSwiftName: Boolean,
+    private val bridgeSuspendTopLevel: Boolean,
 ) {
     private val expectedSimple = annotationName.substringAfterLast('.')
     private val isFqnConfig = '.' in annotationName
@@ -156,6 +166,7 @@ private class SingleFileCleanNamingScanner(
     private val typeRenames = mutableListOf<SwiftTypeRename>()
     private val memberPropertyRenames = linkedMapOf<Pair<String, String>, String>()
     private val memberFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
+    private val topLevelSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
     private val topLevelFunctions = mutableListOf<TopLevelFunctionDecl>()
     private val topLevelProperties = mutableListOf<TopLevelPropertyDecl>()
     private var hasUnbridgedPublicTopLevel = false
@@ -205,6 +216,7 @@ private class SingleFileCleanNamingScanner(
             typeRenames = typeRenames,
             memberPropertyRenames = memberPropertyRenames,
             memberFunctionRenames = memberFunctionRenames,
+            topLevelSuspendFunctionRenames = topLevelSuspendFunctionRenames,
             topLevelFile = topLevelFile,
             swiftNameCount = swiftNameCount,
             errors = errors,
@@ -346,7 +358,7 @@ private class SingleFileCleanNamingScanner(
             swiftNameCount++
             val unbridgeableReason = when {
                 !isPublic -> "function must be public (found: ${visibilityOf(modifiers).name.lowercase()})"
-                isSuspend -> "@SwiftName is not supported on suspend functions"
+                isSuspend && !allowSuspendSwiftName -> "@SwiftName is not supported on suspend functions"
                 isGenericFun -> "@SwiftName is not supported on generic functions"
                 isInline -> "@SwiftName is not supported on inline functions"
                 else -> null
@@ -363,7 +375,34 @@ private class SingleFileCleanNamingScanner(
         val hasUnsupportedTypes = (returnType != null && (isFlowOrFunction(returnType) || returnType.isStarProjection)) ||
             params.any { isFlowOrFunction(it.type) || it.type.isStarProjection }
 
-        if (isSuspend || isGenericFun || isInline || isExpect || isOperatorOrInfix || hasUnsupportedTypes || excluded) {
+        if (isSuspend) {
+            if (swiftNameAnn != null) {
+                val raw = swiftNameAnn.stringArg
+                if (raw == null) {
+                    errors += SwiftNameValidationError(
+                        sourcePath,
+                        startLine,
+                        funName,
+                        "@SwiftName requires a string literal argument",
+                    )
+                } else {
+                    val (parsed, err) = CleanNamingParser.parseAndValidateFunctionName(raw, params.size)
+                    if (err != null) {
+                        errors += SwiftNameValidationError(sourcePath, startLine, funName, err)
+                    } else if (parsed != null) {
+                        topLevelSuspendFunctionRenames[fileNameStem to funName] = parsed
+                    }
+                }
+            }
+            val suspendHasUnsupported = (returnType != null && (returnType.name == "Function" || returnType.isStarProjection)) ||
+                params.any { it.type.name == "Function" || it.type.isStarProjection }
+            if (!bridgeSuspendTopLevel || isGenericFun || isInline || isExpect || isOperatorOrInfix || suspendHasUnsupported || excluded) {
+                hasUnbridgedPublicTopLevel = true
+            }
+            return
+        }
+
+        if (isGenericFun || isInline || isExpect || isOperatorOrInfix || hasUnsupportedTypes || excluded) {
             hasUnbridgedPublicTopLevel = true
             return
         }
@@ -827,7 +866,7 @@ private class SingleFileCleanNamingScanner(
             val modError = when {
                 visibilityOf(modifiers) != Visibility.PUBLIC ->
                     "function must be public (found: ${visibilityOf(modifiers).name.lowercase()})"
-                "suspend" in modifiers ->
+                "suspend" in modifiers && !allowSuspendSwiftName ->
                     "@SwiftName is not supported on suspend functions"
                 isGenericFun ->
                     "@SwiftName is not supported on generic functions"

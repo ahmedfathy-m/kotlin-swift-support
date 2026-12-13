@@ -13,6 +13,7 @@
 - **Clean naming & top-level bridging (`cleanNaming` + `@SwiftName`):** Bridges public top-level functions and explicitly typed properties to module-level Swift declarations (`KotlinTopLevel.swift`, hiding `*Kt` facades), strips Objective-C ARC `do*` prefixes (`doInit*`/`doCopy*`/`doNew*`/`doAlloc*`/`doMutableCopy*`), and validates/applies `@SwiftName("...")` across types, properties, and functions.
 - **Kotlin `value class` → Type-safe Swift wrapper `struct`s (`valueClasses`):** Emits `RawRepresentable, Hashable, Sendable, CustomStringConvertible` Swift `struct`s (`KotlinValueClasses.swift`) + on-demand `KotlinSwiftValueClassBridge.kt` for boxing/unboxing and body member forwarding, integrated across properties, functions, `init`/`copy(...)`, collections, sealed cases, Flows, `@Identifiable`, `@Immutable`, and `@SwiftName`.
 - **KDoc → Swift DocC (`///`) preservation (`kdoc`):** Captures Kotlin `/** ... */` KDoc comments (types, enum entries, properties, functions, `@property`/`@param` tags, top-level declarations, inherited Flows) and emits formatted Swift DocC (`///`) comments with DocC callouts (`- Parameters:`, `- Returns:`, `- Throws:`, `- SeeAlso:`, `- Note:`), compiled into `KotlinModules.swiftdoc` for Xcode Quick Help.
+- **Cancellable `suspend` functions (`suspendFunctions`):** Bridges public Kotlin `suspend` functions (classes, interfaces, objects, enums, sealed types, value classes, and top-level functions) to cancellable Swift `async throws` APIs via an on-demand Kotlin `Job`-handle bridge (`KotlinSwiftSuspendBridge.kt`) and Swift `withTaskCancellationHandler` wrappers (`KotlinSuspendFunctions.swift`), propagating Swift `Task` cancellation immediately to Kotlin coroutines, mapping `CancellationException` → `CancellationError` and other `Throwable`s → Swift `Error`, and applying full type refinement, default arguments, `@SwiftName`, ARC `do*` cleanup, and DocC docs.
 - **Read-only Swift overlay:** Compiled directly into `KotlinModules.framework` (`Modules/KotlinModules.swiftmodule/` + `KotlinSwiftSupport.o`), never exposed as editable Swift files inside `iosApp/src/`.
 
 ---
@@ -20,10 +21,6 @@
 ## Upcoming Features
 
 ### Clean Architecture / Direct Repository & UseCase Calls from Swift
-
-#### 2.1 Cancellable `suspend` Functions (`async` / `async throws`)
-- **Problem:** Kotlin/Native's built-in `suspend` → `async` export does not propagate Swift `Task` cancellation to the underlying Kotlin coroutine.
-- **Proposed design:** Generate a Kotlin `Job`-handle bridge + Swift `withTaskCancellationHandler` wrapper (paralleling the Flow bridge) so cancelling a Swift `.task` immediately cancels the Kotlin coroutine.
 
 #### 2.2 `kotlin.Result<T>` & Typed `throws` Bridging
 - **Problem:** `kotlin.Result<T>` (a Kotlin `value class`) exports to Objective-C as `Any?`, and `@Throws` produces untyped `NSError`s.

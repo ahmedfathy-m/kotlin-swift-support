@@ -266,7 +266,7 @@ class CleanNamingGeneratorTest {
         )
 
         val ex = assertFailsWith<SwiftNameValidationException> {
-            SwiftSupportPipeline(testSettings(generateSwift = false)).run(root)
+            SwiftSupportPipeline(testSettings(generateSwift = false, suspendFunctionsEnabled = false)).run(root)
         }
         val msg = ex.message.orEmpty()
         assertContains(msg, "BadType")
@@ -301,6 +301,7 @@ class CleanNamingGeneratorTest {
     private fun testSettings(
         generateSwift: Boolean = true,
         cleanNamingEnabled: Boolean = true,
+        suspendFunctionsEnabled: Boolean = true,
     ): Settings = object : Settings {
         override val sourceModules: List<String> = listOf(".")
         override val outputDir: String = "generated"
@@ -324,5 +325,8 @@ class CleanNamingGeneratorTest {
         }
         override val valueClasses: ValueClassesSettings = object : ValueClassesSettings {}
         override val kdoc: KDocSettings = object : KDocSettings {}
+        override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {
+            override val enabled: Boolean = suspendFunctionsEnabled
+        }
     }
 }
