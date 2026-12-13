@@ -6,7 +6,12 @@ import com.fathy.kotlinswiftsupport.model.CleanNamingScanResult
 import com.fathy.kotlinswiftsupport.model.IdentifiableValidationException
 import com.fathy.kotlinswiftsupport.model.ImmutableValidationException
 import com.fathy.kotlinswiftsupport.model.KDocIndex
+import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
+import com.fathy.kotlinswiftsupport.model.KotlinEnumDecl
 import com.fathy.kotlinswiftsupport.model.SealedHierarchy
+import com.fathy.kotlinswiftsupport.model.SealedMemberOwner
+import com.fathy.kotlinswiftsupport.model.SuspendEitherStyle
+import com.fathy.kotlinswiftsupport.model.TopLevelFileDecl
 import com.fathy.kotlinswiftsupport.model.SwiftNameValidationException
 import com.fathy.kotlinswiftsupport.parser.CleanNamingParser
 import com.fathy.kotlinswiftsupport.parser.ConstructorCopyParser
@@ -15,6 +20,7 @@ import com.fathy.kotlinswiftsupport.parser.IdentifiableParser
 import com.fathy.kotlinswiftsupport.parser.ImmutableValidator
 import com.fathy.kotlinswiftsupport.parser.KDocParser
 import com.fathy.kotlinswiftsupport.parser.KotlinEnumParser
+import com.fathy.kotlinswiftsupport.parser.ResultThrowsParser
 import com.fathy.kotlinswiftsupport.parser.ScannedSource
 import com.fathy.kotlinswiftsupport.parser.SealedMemberParser
 import com.fathy.kotlinswiftsupport.parser.SealedTypeParser
@@ -30,6 +36,8 @@ import com.fathy.kotlinswiftsupport.swift.GeneratedSwiftFile
 import com.fathy.kotlinswiftsupport.swift.IdentifiableGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinEnumGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
+import com.fathy.kotlinswiftsupport.swift.ResultThrowsClaims
+import com.fathy.kotlinswiftsupport.swift.ResultThrowsGenerator
 import com.fathy.kotlinswiftsupport.swift.SealedEnumGenerator
 import com.fathy.kotlinswiftsupport.swift.SendableGenerator
 import com.fathy.kotlinswiftsupport.swift.SuspendFunctionGenerator
@@ -72,6 +80,7 @@ class SwiftSupportPipeline(
     private val cleanNamingParser = CleanNamingParser()
     private val kdocParser = KDocParser()
     private val suspendParser = SuspendFunctionParser()
+    private val resultThrowsParser = ResultThrowsParser()
 
     fun run(
         moduleRootDir: Path,
@@ -202,6 +211,60 @@ class SwiftSupportPipeline(
         }
         val renamedTypeMap = cleanNamingResult.buildNonHiddenTypeRenameMap(hiddenTypeFqNames)
 
+        // `kotlin.Result<T>`, `Either<E, T>`, and `@Throws` bridging. Scanned up front so the declarations
+        // it bridges can be excluded from every other member / top-level generator (no double wrapping).
+        val resultsAndThrowsEnabled = settings.resultsAndThrows.enabled && settings.generateSwift
+        val eitherTypeNames = settings.resultsAndThrows.eitherTypes.toSet()
+        val eitherTypeMap = if (resultsAndThrowsEnabled) {
+            ResultThrowsParser.buildEitherTypeMap(parsedSealed.hierarchies, eitherTypeNames)
+        } else {
+            emptyMap()
+        }
+        val hiddenSealedSubtypeFqNames = if (hideSealed) {
+            filteredHierarchies.flatMap { h -> h.subtypes.map { it.fqName } }.toSet()
+        } else {
+            emptySet()
+        }
+        val resultThrowsScan = if (resultsAndThrowsEnabled) {
+            resultThrowsParser.parseSources(
+                sources = scannedSources,
+                eitherTypeNames = eitherTypeNames,
+                exclude = settings.resultsAndThrows.exclude.toSet(),
+                memberPropertyRenames = cleanNamingResult.memberPropertyRenames,
+                memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
+                topLevelResultThrowsRenames = cleanNamingResult.topLevelFiles
+                    .flatMap { file -> file.functions.mapNotNull { fn -> fn.swiftName?.let { (file.fileNameStem to fn.name) to it } } }
+                    .toMap(),
+            )
+        } else {
+            null
+        }
+        val resultThrowsGenerator = ResultThrowsGenerator(
+            objcPrefix = objcPrefix,
+            bitSize = bitSize,
+            refinePrimitives = refinePrimitives,
+            generateDefaultArgs = settings.defaultsAndCopy.defaultArguments,
+            foundationConfig = foundationConfig,
+            foundationExcludes = foundationExcludes,
+            stripDoPrefix = cleanNamingEnabled && settings.cleanNaming.stripDoPrefix,
+            cleanNamingExcludes = cleanNamingExcludes,
+            bridgeTopLevelFacadeHide = cleanNamingEnabled && settings.cleanNaming.bridgeTopLevel,
+        )
+        val resultThrowsClaims = if (resultThrowsScan != null) {
+            resultThrowsGenerator.claims(
+                scanResult = resultThrowsScan,
+                eitherTypeMap = eitherTypeMap,
+                interfaceNames = parsedSealed.interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                hiddenSealedSubtypeFqNames = hiddenSealedSubtypeFqNames,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                renamedTypeMap = renamedTypeMap,
+                valueClassMap = valueClassMap,
+            )
+        } else {
+            ResultThrowsClaims.EMPTY
+        }
+
         // 1. Validate `@Identifiable` annotations (runs in BOTH full and validation-only modes).
         var identifiableTypesCount = 0
         val identifiableSwiftFile: GeneratedSwiftFile? = if (settings.identifiable.enabled) {
@@ -315,7 +378,7 @@ class SwiftSupportPipeline(
 
         if (valueClassSpecs.isNotEmpty()) {
             val vcArtifacts = valueClassGenerator.generate(
-                specs = valueClassSpecs,
+                specs = valueClassSpecs.map { spec -> spec.withoutClaimedMembers(resultThrowsClaims) },
                 hierarchies = filteredHierarchies,
                 interfaceNames = parsedSealed.interfaceNames,
                 hiddenSealedEnumMap = hiddenSealedEnumMap,
@@ -343,7 +406,7 @@ class SwiftSupportPipeline(
 
         if (filteredEnums.isNotEmpty()) {
             val enumFile = kotlinEnumGenerator.generate(
-                enums = filteredEnums,
+                enums = filteredEnums.map { it.withoutClaimedMembers(resultThrowsClaims) },
                 interfaceNames = parsedSealed.interfaceNames,
                 hiddenSealedEnumMap = hiddenSealedEnumMap,
                 hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -388,7 +451,7 @@ class SwiftSupportPipeline(
                     memberPropertyRenames = cleanNamingResult.memberPropertyRenames,
                     memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
                     valueClassMap = valueClassMap,
-                )
+                ).map { it.withoutClaimedMembers(resultThrowsClaims) }
             } else {
                 emptyList()
             }
@@ -472,7 +535,9 @@ class SwiftSupportPipeline(
                 foundationConfig = foundationConfig,
                 foundationExcludes = foundationExcludes,
             ).generate(
-                files = cleanNamingResult.topLevelFiles,
+                files = cleanNamingResult.topLevelFiles
+                    .map { it.withoutClaimedMembers(resultThrowsClaims) }
+                    .filter { it.functions.isNotEmpty() || it.properties.isNotEmpty() },
                 hierarchies = filteredHierarchies,
                 interfaceNames = parsedSealed.interfaceNames,
                 hiddenSealedEnumMap = hiddenSealedEnumMap,
@@ -532,6 +597,9 @@ class SwiftSupportPipeline(
             kotlinGeneratedDir.resolve("KotlinSwiftFlowBridge.kt").deleteIfExists()
         }
 
+        var suspendSwiftEmitted = false
+        var suspendErrorSwiftTypes: Set<String> = emptySet()
+        var suspendUsesTypedError = false
         if (settings.suspendFunctions.enabled) {
             val suspendScan = suspendParser.parseSources(
                 sources = scannedSources,
@@ -539,11 +607,6 @@ class SwiftSupportPipeline(
                 memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
                 topLevelSuspendFunctionRenames = cleanNamingResult.topLevelSuspendFunctionRenames,
             )
-            val hiddenSealedSubtypeFqNames = if (hideSealed) {
-                filteredHierarchies.flatMap { h -> h.subtypes.map { it.fqName } }.toSet()
-            } else {
-                emptySet()
-            }
             val suspendArtifacts = SuspendFunctionGenerator(
                 objcPrefix = objcPrefix,
                 bitSize = bitSize,
@@ -555,6 +618,10 @@ class SwiftSupportPipeline(
                 stripDoPrefix = stripDoPrefix,
                 cleanNamingExcludes = cleanNamingExcludes,
                 bridgeTopLevelFacadeHide = cleanNamingEnabled && settings.cleanNaming.bridgeTopLevel,
+                resultsAndThrowsEnabled = resultsAndThrowsEnabled,
+                eitherTypeNames = eitherTypeNames,
+                eitherTypeMap = eitherTypeMap,
+                suspendEitherStyle = SuspendEitherStyle.parse(settings.resultsAndThrows.suspendEitherStyle),
             ).generate(
                 scanResult = suspendScan,
                 hierarchies = filteredHierarchies,
@@ -580,8 +647,60 @@ class SwiftSupportPipeline(
                     suspendBridgePath.deleteIfExists()
                 }
             }
+            suspendSwiftEmitted = suspendArtifacts.swiftFile != null
+            suspendErrorSwiftTypes = suspendArtifacts.collectedErrorSwiftTypes
+            suspendUsesTypedError = suspendArtifacts.usedKotlinSuspendError
         } else if (kotlinGeneratedDir != null && kotlinGeneratedDir.exists()) {
             kotlinGeneratedDir.resolve(SuspendFunctionGenerator.KOTLIN_BRIDGE_FILE_NAME).deleteIfExists()
+        }
+
+        // Runs after the suspend bridge: its runtime passes `KotlinThrowable` straight through as `Error`
+        // and its `Either` failure types need the `Error` conformances emitted here.
+        if (resultThrowsScan != null) {
+            val alreadySendableSwiftNames = if (immutableResult != null) {
+                SendableGenerator().conformedSwiftNames(
+                    types = immutableResult.verifiedTypes,
+                    hierarchyFqNames = filteredHierarchies.map { it.fqName }.toSet(),
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassFqNames = valueClassFqNames,
+                )
+            } else {
+                emptySet()
+            }
+            val rtArtifacts = resultThrowsGenerator.generate(
+                scanResult = resultThrowsScan,
+                eitherTypeMap = eitherTypeMap,
+                hierarchies = filteredHierarchies,
+                interfaceNames = parsedSealed.interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                hiddenSealedSubtypeFqNames = hiddenSealedSubtypeFqNames,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                renamedTypeMap = renamedTypeMap,
+                valueClassMap = valueClassMap,
+                alreadySendableSwiftNames = alreadySendableSwiftNames,
+                extraErrorSwiftTypes = suspendErrorSwiftTypes,
+                includeThrowableErrorConformance = suspendSwiftEmitted,
+                includeKotlinSuspendError = suspendUsesTypedError,
+                apiNotes = apiNotes,
+                usedFoundationTypes = usedFoundationTypes,
+                useKotlinxDatetimeInstant = useKotlinxDatetimeInstant,
+                kdoc = kdocIndex,
+            )
+            rtArtifacts.swiftFile?.let { generated += it }
+            if (kotlinGeneratedDir != null) {
+                val rtBridgePath = kotlinGeneratedDir.resolve(rtArtifacts.kotlinBridgeFileName)
+                if (rtArtifacts.kotlinBridgeContent != null) {
+                    kotlinGeneratedDir.createDirectories()
+                    writeIfChanged(rtBridgePath, rtArtifacts.kotlinBridgeContent)
+                } else {
+                    rtBridgePath.deleteIfExists()
+                }
+            }
+        } else if (kotlinGeneratedDir != null && kotlinGeneratedDir.exists()) {
+            kotlinGeneratedDir.resolve(ResultThrowsGenerator.KOTLIN_BRIDGE_FILE_NAME).deleteIfExists()
         }
 
         if (kotlinGeneratedDir != null) {
@@ -731,4 +850,35 @@ class SwiftSupportPipeline(
     private companion object {
         const val GENERATED_HEADER_PREFIX = "// Generated by kotlin-swift-support."
     }
+}
+
+// Drop declarations bridged by `ResultThrowsGenerator` from the other generators' inputs.
+
+private fun SealedMemberOwner.withoutClaimedMembers(claims: ResultThrowsClaims): SealedMemberOwner =
+    if (claims == ResultThrowsClaims.EMPTY) this else copy(
+        properties = properties.filterNot { claims.claimsProperty(fqName, it.name) },
+        functions = functions.filterNot { claims.claimsFunction(fqName, it.name, it.params.size) },
+    )
+
+private fun KotlinEnumDecl.withoutClaimedMembers(claims: ResultThrowsClaims): KotlinEnumDecl =
+    if (claims == ResultThrowsClaims.EMPTY) this else copy(
+        properties = properties.filterNot { claims.claimsProperty(fqName, it.name) },
+        functions = functions.filterNot { claims.claimsFunction(fqName, it.name, it.params.size) },
+    )
+
+private fun BridgedValueClassSpec.withoutClaimedMembers(claims: ResultThrowsClaims): BridgedValueClassSpec =
+    if (claims == ResultThrowsClaims.EMPTY) this else copy(
+        decl = decl.copy(
+            bodyProperties = decl.bodyProperties.filterNot { claims.claimsProperty(fqName, it.name) },
+            functions = decl.functions.filterNot { claims.claimsFunction(fqName, it.name, it.params.size) },
+        ),
+    )
+
+private fun TopLevelFileDecl.withoutClaimedMembers(claims: ResultThrowsClaims): TopLevelFileDecl {
+    if (claims == ResultThrowsClaims.EMPTY) return this
+    val facadeFq = if (packageName.isEmpty()) facadeClassName else "$packageName.$facadeClassName"
+    return copy(
+        properties = properties.filterNot { claims.claimsProperty(facadeFq, it.name) },
+        functions = functions.filterNot { claims.claimsFunction(facadeFq, it.name, it.params.size) },
+    )
 }

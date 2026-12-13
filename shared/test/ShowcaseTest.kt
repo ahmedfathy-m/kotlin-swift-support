@@ -10,6 +10,11 @@ import com.fathy.showcase.naming.RawPricingEngine
 import com.fathy.showcase.naming.formatCurrencyAmount
 import com.fathy.showcase.naming.formatGreeting
 import com.fathy.showcase.primitives.MetricsSnapshot
+import com.fathy.showcase.results.CheckoutError
+import com.fathy.showcase.results.CheckoutRepository
+import com.fathy.showcase.results.Either
+import com.fathy.showcase.results.PaymentDeclinedException
+import com.fathy.showcase.results.parseCurrencyCode
 import com.fathy.showcase.sealed.LoadingState
 import com.fathy.showcase.sealed.NetworkError
 import com.fathy.showcase.sealed.SealedDemoHelper
@@ -92,5 +97,32 @@ class ShowcaseTest {
             repo.simulateFailure(shouldFail = true)
         }
         assertEquals("Recovered cleanly", repo.simulateFailure(shouldFail = false))
+    }
+
+    @Test
+    fun `checkout repository models Result, Either, and Throws failures`() = runTest {
+        val repo = CheckoutRepository()
+        assertEquals(3, repo.parseQuantity(" 3 ").getOrThrow())
+        assertTrue(repo.parseQuantity("three").isFailure)
+        assertTrue(repo.lastReceipt.isFailure)
+
+        assertEquals(Either.Right(25L), repo.applyCoupon("swift25"))
+        assertEquals(Either.Left(CheckoutError.InvalidCoupon("NOPE")), repo.applyCoupon("NOPE"))
+
+        assertEquals(1_999L, repo.authorize(amountCents = 1_999L).amountCents)
+        assertFailsWith<PaymentDeclinedException> { repo.authorize(amountCents = 99_999L) }
+        assertFailsWith<IllegalArgumentException> { repo.refund(receiptId = 0L) }
+        assertFailsWith<PaymentDeclinedException> { repo.refund(receiptId = 2L) }
+
+        assertEquals(Either.Left(CheckoutError.EmptyCart), repo.submitOrder(quantity = 0))
+        assertEquals(Either.Left(CheckoutError.OutOfStock(5L)), repo.submitOrder(quantity = 9))
+        val placed = repo.submitOrder(quantity = 2)
+        assertTrue(placed is Either.Right)
+        assertEquals(placed.value, repo.lastReceipt.getOrThrow())
+
+        assertEquals(48.5, repo.fetchExchangeRate("egp").getOrThrow())
+        assertTrue(repo.fetchExchangeRate("XYZ").isFailure)
+        assertEquals("USD", parseCurrencyCode(" usd ").getOrThrow())
+        assertTrue(parseCurrencyCode("US").isFailure)
     }
 }

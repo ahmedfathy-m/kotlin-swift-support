@@ -190,6 +190,29 @@ internal object KotlinObjCNaming {
     }
 
     /**
+     * Computes the Objective-C selector emitted by Kotlin/Native for a non-`suspend` `@Throws` function.
+     *
+     * Examples:
+     * - `@Throws(Ex::class) fun check()` -> `"checkAndReturnError:"`
+     * - `@Throws(Ex::class) fun initSession()` -> `"doInitSessionAndReturnError:"`
+     * - `@Throws(Ex::class) fun authorize(amount: Long)` -> `"authorizeAmount:error:"`
+     * - `@Throws(Ex::class) fun handle(error: String)` -> `"handleError:error_:"`
+     */
+    fun throwsObjcSelector(kotlinMethodName: String, paramNames: List<String>): String {
+        val base = objcMethodName(kotlinMethodName)
+        if (paramNames.isEmpty()) {
+            return "${base}AndReturnError:"
+        }
+        var errorLabel = "error"
+        while (errorLabel in paramNames) {
+            errorLabel += "_"
+        }
+        val first = paramNames.first().replaceFirstChar { it.uppercaseChar() }
+        val rest = paramNames.drop(1).joinToString("") { "$it:" }
+        return "$base$first:$rest$errorLabel:"
+    }
+
+    /**
      * Maps a Kotlin type reference to its Swift type as exposed by Kotlin/Native Objective-C interop,
      * optionally substituting hidden sealed types (and subtypes) with their generated Swift enums.
      *

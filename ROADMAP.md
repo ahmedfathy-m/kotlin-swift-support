@@ -14,17 +14,12 @@
 - **Kotlin `value class` → Type-safe Swift wrapper `struct`s (`valueClasses`):** Emits `RawRepresentable, Hashable, Sendable, CustomStringConvertible` Swift `struct`s (`KotlinValueClasses.swift`) + on-demand `KotlinSwiftValueClassBridge.kt` for boxing/unboxing and body member forwarding, integrated across properties, functions, `init`/`copy(...)`, collections, sealed cases, Flows, `@Identifiable`, `@Immutable`, and `@SwiftName`.
 - **KDoc → Swift DocC (`///`) preservation (`kdoc`):** Captures Kotlin `/** ... */` KDoc comments (types, enum entries, properties, functions, `@property`/`@param` tags, top-level declarations, inherited Flows) and emits formatted Swift DocC (`///`) comments with DocC callouts (`- Parameters:`, `- Returns:`, `- Throws:`, `- SeeAlso:`, `- Note:`), compiled into `KotlinModules.swiftdoc` for Xcode Quick Help.
 - **Cancellable `suspend` functions (`suspendFunctions`):** Bridges public Kotlin `suspend` functions (classes, interfaces, objects, enums, sealed types, value classes, and top-level functions) to cancellable Swift `async throws` APIs via an on-demand Kotlin `Job`-handle bridge (`KotlinSwiftSuspendBridge.kt`) and Swift `withTaskCancellationHandler` wrappers (`KotlinSuspendFunctions.swift`), propagating Swift `Task` cancellation immediately to Kotlin coroutines, mapping `CancellationException` → `CancellationError` and other `Throwable`s → Swift `Error`, and applying full type refinement, default arguments, `@SwiftName`, ARC `do*` cleanup, and DocC docs.
+- **`kotlin.Result<T>`, `Either<E, T>` & typed `throws` (`resultsAndThrows`):** Bridges non-`suspend` functions/properties returning `kotlin.Result<T>` to Swift `Result<T, any Error>`, configured `Either<E, T>` types (custom sealed hierarchies auto-detected, Arrow fallback) to Swift 6 typed `throws(E)`, and `@Throws(Single::class)` functions to typed `throws(Single)` via an on-demand Kotlin bridge (`KotlinSwiftResultBridge.kt`) and `KotlinResultsAndThrows.swift`; `suspend` functions return `Result<T, E>` (or `throws(KotlinSuspendError<E>)`), `KotlinThrowable` and `Either` failure types conform to Swift `Error`, and bridged declarations are excluded from every other generator.
 - **Read-only Swift overlay:** Compiled directly into `KotlinModules.framework` (`Modules/KotlinModules.swiftmodule/` + `KotlinSwiftSupport.o`), never exposed as editable Swift files inside `iosApp/src/`.
 
 ---
 
 ## Upcoming Features
-
-### Clean Architecture / Direct Repository & UseCase Calls from Swift
-
-#### 2.2 `kotlin.Result<T>` & Typed `throws` Bridging
-- **Problem:** `kotlin.Result<T>` (a Kotlin `value class`) exports to Objective-C as `Any?`, and `@Throws` produces untyped `NSError`s.
-- **Proposed design:** Bridge `Result<T>` / `Either<E, T>` functions to Swift `Result<T, Error>` or Swift 6 typed `async throws(AppError)`.
 
 ### Classic Multi-Flow MVVM (Non-MVI)
 

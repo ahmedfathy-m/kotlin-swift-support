@@ -2,14 +2,17 @@ package com.fathy.kotlinswiftsupport.swift
 
 import com.fathy.kotlinswiftsupport.PlatformBitSize
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
+import com.fathy.kotlinswiftsupport.model.EitherTypeSpec
 import com.fathy.kotlinswiftsupport.model.FlowKind
 import com.fathy.kotlinswiftsupport.model.KDocIndex
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
 import com.fathy.kotlinswiftsupport.model.SealedHierarchy
+import com.fathy.kotlinswiftsupport.model.SuspendEitherStyle
 import com.fathy.kotlinswiftsupport.model.SuspendFunctionDecl
 import com.fathy.kotlinswiftsupport.model.SuspendFunctionOwner
 import com.fathy.kotlinswiftsupport.model.SuspendOwnerKind
 import com.fathy.kotlinswiftsupport.model.SuspendScanResult
+import com.fathy.kotlinswiftsupport.parser.ResultThrowsParser
 import com.fathy.kotlinswiftsupport.parser.SuspendFunctionParser
 import com.fathy.kotlinswiftsupport.swift.DocCFormatter.appendDocComment
 
@@ -17,7 +20,19 @@ internal data class GeneratedSuspendArtifacts(
     val swiftFile: GeneratedSwiftFile?,
     val kotlinBridgeFileName: String,
     val kotlinBridgeContent: String?,
+    val collectedErrorSwiftTypes: Set<String> = emptySet(),
+    val usedKotlinSuspendError: Boolean = false,
 )
+
+private sealed interface SuspendReturnBridge {
+    data object Standard : SuspendReturnBridge
+    data class KotlinResult(val successType: KotlinTypeRef?) : SuspendReturnBridge
+    data class Either(
+        val failureType: KotlinTypeRef,
+        val successType: KotlinTypeRef?,
+        val eitherSpec: EitherTypeSpec,
+    ) : SuspendReturnBridge
+}
 
 private data class BridgedSuspendEntry(
     val owner: SuspendFunctionOwner,
@@ -27,6 +42,7 @@ private data class BridgedSuspendEntry(
     val receiverSwiftExpr: String?,
     val receiverKotlinType: String?,
     val valueClassSpec: BridgedValueClassSpec? = null,
+    val returnBridge: SuspendReturnBridge = SuspendReturnBridge.Standard,
 )
 
 internal class SuspendFunctionGenerator(
@@ -40,6 +56,10 @@ internal class SuspendFunctionGenerator(
     private val stripDoPrefix: Boolean = true,
     private val cleanNamingExcludes: Set<String> = emptySet(),
     private val bridgeTopLevelFacadeHide: Boolean = true,
+    private val resultsAndThrowsEnabled: Boolean = false,
+    private val eitherTypeNames: Set<String> = emptySet(),
+    private val eitherTypeMap: Map<String, EitherTypeSpec> = emptyMap(),
+    private val suspendEitherStyle: SuspendEitherStyle = SuspendEitherStyle.RESULT,
 ) {
 
     fun generate(
@@ -190,6 +210,27 @@ internal class SuspendFunctionGenerator(
                     else -> owner.fqName
                 }
 
+                val returnBridge = classifyReturnBridge(fn.returnType, owner, scanResult).let { rb ->
+                    // `Result<T, E>` / `throws(KotlinSuspendError<E>)` require `E: Error`: fall back to the
+                    // standard bridge when the failure type can't conform (e.g. `Either<String, T>`).
+                    if (rb is SuspendReturnBridge.Either) {
+                        val failureSwift = KotlinObjCNaming.mapTypeToSwift(
+                            typeRef = rb.failureType,
+                            parentTypeParamNames = emptySet(),
+                            interfaceNames = interfaceNames,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            bitSize = bitSize,
+                            unboxPrimitives = refinePrimitives,
+                            foundationConfig = ownerFoundationConfig(owner),
+                            renamedTypeMap = renamedTypeMap,
+                            valueClassMap = valueClassMap,
+                        )
+                        if (ResultThrowsGenerator.canConformToSwiftError(failureSwift)) rb else SuspendReturnBridge.Standard
+                    } else {
+                        rb
+                    }
+                }
                 val entry = BridgedSuspendEntry(
                     owner = owner,
                     fn = fn,
@@ -198,6 +239,7 @@ internal class SuspendFunctionGenerator(
                     receiverSwiftExpr = receiverSwiftExpr,
                     receiverKotlinType = receiverKotlinType,
                     valueClassSpec = vcSpec,
+                    returnBridge = returnBridge,
                 )
                 bridgedByOwner.getOrPut(owner) { mutableListOf() } += entry
                 allBridgedEntries += entry
@@ -212,6 +254,32 @@ internal class SuspendFunctionGenerator(
             )
         }
 
+        val collectedErrorSwiftTypes = linkedSetOf<String>()
+        var usedKotlinSuspendError = false
+        for (entry in allBridgedEntries) {
+            val rb = entry.returnBridge
+            if (rb is SuspendReturnBridge.Either) {
+                val failureSwift = KotlinObjCNaming.mapTypeToSwift(
+                    typeRef = rb.failureType,
+                    parentTypeParamNames = emptySet(),
+                    interfaceNames = interfaceNames,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    bitSize = bitSize,
+                    unboxPrimitives = refinePrimitives,
+                    foundationConfig = ownerFoundationConfig(entry.owner),
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassMap = valueClassMap,
+                )
+                if (ResultThrowsGenerator.canConformToSwiftError(failureSwift)) {
+                    collectedErrorSwiftTypes += failureSwift
+                }
+                if (suspendEitherStyle == SuspendEitherStyle.TYPED_THROWS) {
+                    usedKotlinSuspendError = true
+                }
+            }
+        }
+
         val swiftContent = renderSwiftFile(
             bridgedByOwner = bridgedByOwner,
             hierarchies = hierarchies,
@@ -222,6 +290,7 @@ internal class SuspendFunctionGenerator(
             renamedTypeMap = renamedTypeMap,
             valueClassMap = valueClassMap,
             usedFoundationTypes = usedFoundationTypes,
+            includeTypedAwaitHelper = usedKotlinSuspendError,
             kdoc = kdoc,
         )
 
@@ -235,7 +304,47 @@ internal class SuspendFunctionGenerator(
             swiftFile = GeneratedSwiftFile(fileName = SWIFT_FILE_NAME, content = swiftContent),
             kotlinBridgeFileName = KOTLIN_BRIDGE_FILE_NAME,
             kotlinBridgeContent = kotlinBridgeContent,
+            collectedErrorSwiftTypes = collectedErrorSwiftTypes,
+            usedKotlinSuspendError = usedKotlinSuspendError,
         )
+    }
+
+    private fun classifyReturnBridge(
+        returnType: KotlinTypeRef?,
+        owner: SuspendFunctionOwner,
+        scanResult: SuspendScanResult,
+    ): SuspendReturnBridge {
+        if (!resultsAndThrowsEnabled || returnType == null) return SuspendReturnBridge.Standard
+        if (ResultThrowsParser.isKotlinResultType(returnType)) {
+            val inner = returnType.typeArguments[0].takeUnless { it.name == "Unit" && !it.isNullable }
+            return SuspendReturnBridge.KotlinResult(successType = inner)
+        }
+        if (ResultThrowsParser.isConfiguredEitherType(returnType, eitherTypeNames)) {
+            val failure = returnType.typeArguments[0]
+            val success = returnType.typeArguments[1]
+            if (!failure.isNullable) {
+                val resolvedEither = SuspendFunctionParser.resolveTypeFqName(
+                    raw = returnType.name,
+                    packageName = owner.packageName,
+                    enclosingNames = owner.enclosingNames,
+                    imports = owner.imports,
+                    wildcardImports = owner.wildcardImports,
+                    knownTypeFqNames = scanResult.knownTypeFqNames,
+                    knownTypesBySimple = scanResult.knownTypesBySimpleName,
+                )
+                val spec = eitherTypeMap[resolvedEither]
+                    ?: eitherTypeMap[returnType.name]
+                    ?: eitherTypeMap[returnType.name.substringAfterLast('.')]
+                if (spec != null) {
+                    return SuspendReturnBridge.Either(
+                        failureType = failure,
+                        successType = success.takeUnless { it.name == "Unit" && !it.isNullable },
+                        eitherSpec = spec,
+                    )
+                }
+            }
+        }
+        return SuspendReturnBridge.Standard
     }
 
     private fun hasNonGenericAncestorDeclaring(
@@ -269,12 +378,13 @@ internal class SuspendFunctionGenerator(
         renamedTypeMap: Map<String, String>,
         valueClassMap: Map<String, BridgedValueClassSpec>,
         usedFoundationTypes: MutableSet<FoundationTypeKind>?,
+        includeTypedAwaitHelper: Boolean,
         kdoc: KDocIndex,
     ): String = buildString {
         appendLine("// Generated by kotlin-swift-support. Do not edit manually.")
         appendLine("import Foundation")
         appendLine()
-        append(renderSuspendRuntime())
+        append(renderSuspendRuntime(includeTypedAwaitHelper))
 
         for ((owner, entries) in bridgedByOwner) {
             val ownerFoundation = ownerFoundationConfig(owner)
@@ -370,7 +480,121 @@ internal class SuspendFunctionGenerator(
         }
     }
 
-    private fun renderSuspendRuntime(): String = """
+    private fun renderSuspendRuntime(includeTypedAwaitHelper: Boolean): String {
+        val failureExpr = if (resultsAndThrowsEnabled) "error" else "error.asError()"
+        val typedHelper = if (includeTypedAwaitHelper) {
+            """
+
+        private final class _KotlinTypedSuspendState<Value, Failure: Error>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Result<Value, KotlinSuspendError<Failure>>, Never>?
+            private var pendingResult: Result<Value, KotlinSuspendError<Failure>>?
+            private var handle: KotlinSwiftSuspendHandle?
+            private var cancelRequested = false
+            private var settled = false
+
+            func setContinuation(_ cont: CheckedContinuation<Result<Value, KotlinSuspendError<Failure>>, Never>) {
+                lock.lock()
+                if let result = pendingResult {
+                    pendingResult = nil
+                    lock.unlock()
+                    cont.resume(returning: result)
+                    return
+                }
+                continuation = cont
+                lock.unlock()
+            }
+
+            func setHandle(_ handle: KotlinSwiftSuspendHandle) {
+                lock.lock()
+                if settled {
+                    lock.unlock()
+                    return
+                }
+                if cancelRequested {
+                    lock.unlock()
+                    handle.cancel()
+                    return
+                }
+                self.handle = handle
+                lock.unlock()
+            }
+
+            func resolve(_ result: Result<Value, KotlinSuspendError<Failure>>) {
+                lock.lock()
+                if settled {
+                    lock.unlock()
+                    return
+                }
+                settled = true
+                handle = nil
+                if let cont = continuation {
+                    continuation = nil
+                    lock.unlock()
+                    cont.resume(returning: result)
+                } else {
+                    pendingResult = result
+                    lock.unlock()
+                }
+            }
+
+            func requestCancel() {
+                lock.lock()
+                if cancelRequested || settled {
+                    lock.unlock()
+                    return
+                }
+                cancelRequested = true
+                let h = handle
+                handle = nil
+                lock.unlock()
+                h?.cancel()
+            }
+        }
+
+        @inline(__always)
+        private func _kotlinSwiftAwaitTyped<Value, Failure: Error>(
+            isolation: isolated (any Actor)? = #isolation,
+            _ start: (
+                _ onSuccess: @escaping (Value) -> Void,
+                _ onDomainFailure: @escaping (Failure) -> Void,
+                _ onFailure: @escaping (KotlinThrowable) -> Void,
+                _ onCancelled: @escaping () -> Void
+            ) -> KotlinSwiftSuspendHandle
+        ) async throws(KotlinSuspendError<Failure>) -> Value {
+            if Task.isCancelled {
+                throw .cancelled
+            }
+            let state = _KotlinTypedSuspendState<Value, Failure>()
+            let result = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    state.setContinuation(continuation)
+                    let handle = start(
+                        { value in
+                            state.resolve(.success(value))
+                        },
+                        { domainError in
+                            state.resolve(.failure(.failure(domainError)))
+                        },
+                        { error in
+                            state.resolve(.failure(.unexpected($failureExpr)))
+                        },
+                        {
+                            state.resolve(.failure(.cancelled))
+                        }
+                    )
+                    state.setHandle(handle)
+                }
+            } onCancel: {
+                state.requestCancel()
+            }
+            return try result.get()
+        }
+            """.trimIndent() + "\n"
+        } else {
+            ""
+        }
+        return """
         // MARK: - Cancellable Kotlin Suspend Bridge Runtime
 
         extension KotlinSwiftSuspendHandle: @unchecked Sendable {}
@@ -463,7 +687,7 @@ internal class SuspendFunctionGenerator(
                             state.resolve(.success(value))
                         },
                         { error in
-                            state.resolve(.failure(error.asError()))
+                            state.resolve(.failure($failureExpr))
                         },
                         {
                             state.resolve(.failure(CancellationError()))
@@ -475,7 +699,8 @@ internal class SuspendFunctionGenerator(
                 state.requestCancel()
             }
         }
-    """.trimIndent() + "\n"
+        """.trimIndent() + "\n" + typedHelper
+    }
 
     private fun StringBuilder.appendSwiftFunction(
         entry: BridgedSuspendEntry,
@@ -497,12 +722,23 @@ internal class SuspendFunctionGenerator(
             for (p in fn.params) {
                 FoundationBridge.collectUsedTypes(p.type, ownerFoundation, usedFoundationTypes)
             }
-            fn.returnType?.let { rt ->
-                val flowInfo = detectFlowReturn(rt)
-                if (flowInfo != null) {
-                    FoundationBridge.collectUsedTypes(flowInfo.second, ownerFoundation, usedFoundationTypes)
-                } else {
-                    FoundationBridge.collectUsedTypes(rt, ownerFoundation, usedFoundationTypes)
+            when (val rb = entry.returnBridge) {
+                is SuspendReturnBridge.KotlinResult -> {
+                    rb.successType?.let { FoundationBridge.collectUsedTypes(it, ownerFoundation, usedFoundationTypes) }
+                }
+                is SuspendReturnBridge.Either -> {
+                    rb.successType?.let { FoundationBridge.collectUsedTypes(it, ownerFoundation, usedFoundationTypes) }
+                    FoundationBridge.collectUsedTypes(rb.failureType, ownerFoundation, usedFoundationTypes)
+                }
+                SuspendReturnBridge.Standard -> {
+                    fn.returnType?.let { rt ->
+                        val flowInfo = detectFlowReturn(rt)
+                        if (flowInfo != null) {
+                            FoundationBridge.collectUsedTypes(flowInfo.second, ownerFoundation, usedFoundationTypes)
+                        } else {
+                            FoundationBridge.collectUsedTypes(rt, ownerFoundation, usedFoundationTypes)
+                        }
+                    }
                 }
             }
         }
@@ -536,43 +772,6 @@ internal class SuspendFunctionGenerator(
             },
         )
 
-        val flowReturn = fn.returnType?.let { detectFlowReturn(it) }
-        val returnSig = when {
-            fn.returnType == null -> ""
-            flowReturn != null -> {
-                val (flowKind, elemType) = flowReturn
-                val swiftElem = KotlinObjCNaming.mapTypeToSwift(
-                    typeRef = elemType,
-                    parentTypeParamNames = emptySet(),
-                    interfaceNames = interfaceNames,
-                    hiddenSealedEnumMap = hiddenSealedEnumMap,
-                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
-                    insideSwiftGeneric = true,
-                    bitSize = bitSize,
-                    unboxPrimitives = refinePrimitives,
-                    foundationConfig = ownerFoundation,
-                    renamedTypeMap = renamedTypeMap,
-                    valueClassMap = valueClassMap,
-                )
-                " -> ${flowKind.swiftTypeName}<$swiftElem>"
-            }
-            else -> {
-                val rType = KotlinObjCNaming.mapTypeToSwift(
-                    typeRef = fn.returnType,
-                    parentTypeParamNames = emptySet(),
-                    interfaceNames = interfaceNames,
-                    hiddenSealedEnumMap = hiddenSealedEnumMap,
-                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
-                    bitSize = bitSize,
-                    unboxPrimitives = refinePrimitives,
-                    foundationConfig = ownerFoundation,
-                    renamedTypeMap = renamedTypeMap,
-                    valueClassMap = valueClassMap,
-                )
-                " -> $rType"
-            }
-        }
-
         val bridgeArgs = mutableListOf<String>()
         if (entry.receiverSwiftExpr != null) {
             bridgeArgs += "kssReceiver_: ${entry.receiverSwiftExpr}"
@@ -593,39 +792,221 @@ internal class SuspendFunctionGenerator(
             bridgeArgs += "$pName: $argExpr"
         }
 
-        val onSuccessClosure = when {
-            fn.returnType == null -> "{ _kssSuccess(()) }"
-            flowReturn != null -> "{ _kssRaw in _kssSuccess(${flowReturn.first.swiftTypeName}(_kssRaw)) }"
-            else -> {
-                val converted = convertCallbackReturnValue(
-                    expr = "_kssRaw",
-                    returnType = fn.returnType,
+        val isolationParamName = if (fn.params.any { it.name == "isolation" }) "_kssIsolation" else "isolation"
+        val isolationParamDecl = "$isolationParamName: isolated (any Actor)? = #isolation"
+        val fullParamsSig = if (paramsSig.isEmpty()) isolationParamDecl else "$paramsSig, $isolationParamDecl"
+
+        when (val rb = entry.returnBridge) {
+            is SuspendReturnBridge.KotlinResult -> {
+                val swiftValueType = rb.successType?.let {
+                    KotlinObjCNaming.mapTypeToSwift(
+                        typeRef = it,
+                        parentTypeParamNames = emptySet(),
+                        interfaceNames = interfaceNames,
+                        hiddenSealedEnumMap = hiddenSealedEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        insideSwiftGeneric = true,
+                        bitSize = bitSize,
+                        unboxPrimitives = refinePrimitives,
+                        foundationConfig = ownerFoundation,
+                        renamedTypeMap = renamedTypeMap,
+                        valueClassMap = valueClassMap,
+                    )
+                } ?: "Void"
+                val onSuccessClosure = if (rb.successType == null) {
+                    "{ _kssSuccess(.success(())) }"
+                } else {
+                    val converted = convertCallbackReturnValue(
+                        expr = "_kssRaw",
+                        returnType = rb.successType,
+                        hiddenSealedEnumMap = hiddenSealedEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        ownerFoundation = ownerFoundation,
+                        valueClassMap = valueClassMap,
+                    )
+                    "{ _kssRaw in _kssSuccess(.success($converted)) }"
+                }
+                bridgeArgs += "kssOnSuccess_: $onSuccessClosure"
+                bridgeArgs += "kssOnResultFailure_: { _kssErr in _kssSuccess(.failure(_kssErr)) }"
+                bridgeArgs += "kssOnFailure_: _kssFailure"
+                bridgeArgs += "kssOnCancelled_: _kssCancelled"
+
+                appendLine("${indent}${visibilityPrefix}func $swiftFunName($fullParamsSig) async throws -> Result<$swiftValueType, any Error> {")
+                appendLine("$indent    try await _kotlinSwiftAwait(isolation: $isolationParamName) { _kssSuccess, _kssFailure, _kssCancelled in")
+                appendLine("$indent        KotlinSwiftSuspendBridge.shared.${entry.bridgeId}(")
+                for ((i, arg) in bridgeArgs.withIndex()) {
+                    val comma = if (i < bridgeArgs.lastIndex) "," else ""
+                    appendLine("$indent            $arg$comma")
+                }
+                appendLine("$indent        )")
+                appendLine("$indent    }")
+                appendLine("$indent}")
+            }
+            is SuspendReturnBridge.Either -> {
+                val swiftValueType = rb.successType?.let {
+                    KotlinObjCNaming.mapTypeToSwift(
+                        typeRef = it,
+                        parentTypeParamNames = emptySet(),
+                        interfaceNames = interfaceNames,
+                        hiddenSealedEnumMap = hiddenSealedEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        insideSwiftGeneric = suspendEitherStyle == SuspendEitherStyle.RESULT,
+                        bitSize = bitSize,
+                        unboxPrimitives = refinePrimitives,
+                        foundationConfig = ownerFoundation,
+                        renamedTypeMap = renamedTypeMap,
+                        valueClassMap = valueClassMap,
+                    )
+                } ?: "Void"
+                val swiftFailureType = KotlinObjCNaming.mapTypeToSwift(
+                    typeRef = rb.failureType,
+                    parentTypeParamNames = emptySet(),
+                    interfaceNames = interfaceNames,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    bitSize = bitSize,
+                    unboxPrimitives = refinePrimitives,
+                    foundationConfig = ownerFoundation,
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassMap = valueClassMap,
+                )
+                val errConverted = convertCallbackReturnValue(
+                    expr = "_kssErr",
+                    returnType = rb.failureType,
                     hiddenSealedEnumMap = hiddenSealedEnumMap,
                     hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                     ownerFoundation = ownerFoundation,
                     valueClassMap = valueClassMap,
                 )
-                "{ _kssRaw in _kssSuccess($converted) }"
+                if (suspendEitherStyle == SuspendEitherStyle.TYPED_THROWS) {
+                    val onSuccessClosure = if (rb.successType == null) {
+                        "{ _kssSuccess(()) }"
+                    } else {
+                        val converted = convertCallbackReturnValue(
+                            expr = "_kssRaw",
+                            returnType = rb.successType,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            ownerFoundation = ownerFoundation,
+                            valueClassMap = valueClassMap,
+                        )
+                        "{ _kssRaw in _kssSuccess($converted) }"
+                    }
+                    bridgeArgs += "kssOnSuccess_: $onSuccessClosure"
+                    bridgeArgs += "kssOnResultFailure_: { _kssErr in _kssDomainFailure($errConverted) }"
+                    bridgeArgs += "kssOnFailure_: _kssFailure"
+                    bridgeArgs += "kssOnCancelled_: _kssCancelled"
+
+                    val retSig = if (rb.successType == null) "" else " -> $swiftValueType"
+                    appendLine("${indent}${visibilityPrefix}func $swiftFunName($fullParamsSig) async throws(KotlinSuspendError<$swiftFailureType>)$retSig {")
+                    appendLine("$indent    try await _kotlinSwiftAwaitTyped(isolation: $isolationParamName) { _kssSuccess, _kssDomainFailure, _kssFailure, _kssCancelled in")
+                    appendLine("$indent        KotlinSwiftSuspendBridge.shared.${entry.bridgeId}(")
+                    for ((i, arg) in bridgeArgs.withIndex()) {
+                        val comma = if (i < bridgeArgs.lastIndex) "," else ""
+                        appendLine("$indent            $arg$comma")
+                    }
+                    appendLine("$indent        )")
+                    appendLine("$indent    }")
+                    appendLine("$indent}")
+                } else {
+                    val onSuccessClosure = if (rb.successType == null) {
+                        "{ _kssSuccess(.success(())) }"
+                    } else {
+                        val converted = convertCallbackReturnValue(
+                            expr = "_kssRaw",
+                            returnType = rb.successType,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            ownerFoundation = ownerFoundation,
+                            valueClassMap = valueClassMap,
+                        )
+                        "{ _kssRaw in _kssSuccess(.success($converted)) }"
+                    }
+                    bridgeArgs += "kssOnSuccess_: $onSuccessClosure"
+                    bridgeArgs += "kssOnResultFailure_: { _kssErr in _kssSuccess(.failure($errConverted)) }"
+                    bridgeArgs += "kssOnFailure_: _kssFailure"
+                    bridgeArgs += "kssOnCancelled_: _kssCancelled"
+
+                    appendLine("${indent}${visibilityPrefix}func $swiftFunName($fullParamsSig) async throws -> Result<$swiftValueType, $swiftFailureType> {")
+                    appendLine("$indent    try await _kotlinSwiftAwait(isolation: $isolationParamName) { _kssSuccess, _kssFailure, _kssCancelled in")
+                    appendLine("$indent        KotlinSwiftSuspendBridge.shared.${entry.bridgeId}(")
+                    for ((i, arg) in bridgeArgs.withIndex()) {
+                        val comma = if (i < bridgeArgs.lastIndex) "," else ""
+                        appendLine("$indent            $arg$comma")
+                    }
+                    appendLine("$indent        )")
+                    appendLine("$indent    }")
+                    appendLine("$indent}")
+                }
+            }
+            SuspendReturnBridge.Standard -> {
+                val flowReturn = fn.returnType?.let { detectFlowReturn(it) }
+                val returnSig = when {
+                    fn.returnType == null -> ""
+                    flowReturn != null -> {
+                        val (flowKind, elemType) = flowReturn
+                        val swiftElem = KotlinObjCNaming.mapTypeToSwift(
+                            typeRef = elemType,
+                            parentTypeParamNames = emptySet(),
+                            interfaceNames = interfaceNames,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            insideSwiftGeneric = true,
+                            bitSize = bitSize,
+                            unboxPrimitives = refinePrimitives,
+                            foundationConfig = ownerFoundation,
+                            renamedTypeMap = renamedTypeMap,
+                            valueClassMap = valueClassMap,
+                        )
+                        " -> ${flowKind.swiftTypeName}<$swiftElem>"
+                    }
+                    else -> {
+                        val rType = KotlinObjCNaming.mapTypeToSwift(
+                            typeRef = fn.returnType,
+                            parentTypeParamNames = emptySet(),
+                            interfaceNames = interfaceNames,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            bitSize = bitSize,
+                            unboxPrimitives = refinePrimitives,
+                            foundationConfig = ownerFoundation,
+                            renamedTypeMap = renamedTypeMap,
+                            valueClassMap = valueClassMap,
+                        )
+                        " -> $rType"
+                    }
+                }
+                val onSuccessClosure = when {
+                    fn.returnType == null -> "{ _kssSuccess(()) }"
+                    flowReturn != null -> "{ _kssRaw in _kssSuccess(${flowReturn.first.swiftTypeName}(_kssRaw)) }"
+                    else -> {
+                        val converted = convertCallbackReturnValue(
+                            expr = "_kssRaw",
+                            returnType = fn.returnType,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            ownerFoundation = ownerFoundation,
+                            valueClassMap = valueClassMap,
+                        )
+                        "{ _kssRaw in _kssSuccess($converted) }"
+                    }
+                }
+                bridgeArgs += "kssOnSuccess_: $onSuccessClosure"
+                bridgeArgs += "kssOnFailure_: _kssFailure"
+                bridgeArgs += "kssOnCancelled_: _kssCancelled"
+
+                appendLine("${indent}${visibilityPrefix}func $swiftFunName($fullParamsSig) async throws$returnSig {")
+                appendLine("$indent    try await _kotlinSwiftAwait(isolation: $isolationParamName) { _kssSuccess, _kssFailure, _kssCancelled in")
+                appendLine("$indent        KotlinSwiftSuspendBridge.shared.${entry.bridgeId}(")
+                for ((i, arg) in bridgeArgs.withIndex()) {
+                    val comma = if (i < bridgeArgs.lastIndex) "," else ""
+                    appendLine("$indent            $arg$comma")
+                }
+                appendLine("$indent        )")
+                appendLine("$indent    }")
+                appendLine("$indent}")
             }
         }
-        bridgeArgs += "kssOnSuccess_: $onSuccessClosure"
-        bridgeArgs += "kssOnFailure_: _kssFailure"
-        bridgeArgs += "kssOnCancelled_: _kssCancelled"
-
-        val isolationParamName = if (fn.params.any { it.name == "isolation" }) "_kssIsolation" else "isolation"
-        val isolationParamDecl = "$isolationParamName: isolated (any Actor)? = #isolation"
-        val fullParamsSig = if (paramsSig.isEmpty()) isolationParamDecl else "$paramsSig, $isolationParamDecl"
-
-        appendLine("${indent}${visibilityPrefix}func $swiftFunName($fullParamsSig) async throws$returnSig {")
-        appendLine("$indent    try await _kotlinSwiftAwait(isolation: $isolationParamName) { _kssSuccess, _kssFailure, _kssCancelled in")
-        appendLine("$indent        KotlinSwiftSuspendBridge.shared.${entry.bridgeId}(")
-        for ((i, arg) in bridgeArgs.withIndex()) {
-            val comma = if (i < bridgeArgs.lastIndex) "," else ""
-            appendLine("$indent            $arg$comma")
-        }
-        appendLine("$indent        )")
-        appendLine("$indent    }")
-        appendLine("$indent}")
     }
 
     /**
@@ -724,7 +1105,7 @@ internal class SuspendFunctionGenerator(
         useKotlinxDatetimeInstant: Boolean,
     ): String = buildString {
         appendLine("// Generated by kotlin-swift-support. Do not edit manually.")
-        appendLine("@file:Suppress(\"OPT_IN_USAGE\", \"DEPRECATION\", \"REDUNDANT_OPT_IN\")")
+        appendLine("@file:Suppress(\"OPT_IN_USAGE\", \"DEPRECATION\", \"REDUNDANT_OPT_IN\", \"UNCHECKED_CAST\")")
         appendLine("package com.fathy.kotlinswiftsupport.runtime")
         appendLine()
         appendLine("import kotlinx.coroutines.CancellationException")
@@ -789,16 +1170,6 @@ internal class SuspendFunctionGenerator(
                 val pType = resolveKotlinType(p.type, owner, scanResult, useKotlinxDatetimeInstant)
                 params += "${p.name}: $pType"
             }
-            val retKotlinType = fn.returnType?.let {
-                resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
-            }
-            if (retKotlinType != null) {
-                params += "kssOnSuccess_: ($retKotlinType) -> Unit"
-            } else {
-                params += "kssOnSuccess_: () -> Unit"
-            }
-            params += "kssOnFailure_: (Throwable) -> Unit"
-            params += "kssOnCancelled_: () -> Unit"
 
             val callArgs = fn.params.joinToString(", ") { it.name }
             val callExpr = when {
@@ -810,18 +1181,80 @@ internal class SuspendFunctionGenerator(
                 else -> "kssReceiver_.${fn.name}($callArgs)"
             }
 
-            appendLine()
-            appendLine("    fun ${entry.bridgeId}(")
-            for (param in params) {
-                appendLine("        $param,")
+            when (val rb = entry.returnBridge) {
+                is SuspendReturnBridge.KotlinResult -> {
+                    val retKotlinType = rb.successType?.let {
+                        resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
+                    }
+                    params += if (retKotlinType != null) "kssOnSuccess_: ($retKotlinType) -> Unit" else "kssOnSuccess_: () -> Unit"
+                    params += "kssOnResultFailure_: (Throwable) -> Unit"
+                    params += "kssOnFailure_: (Throwable) -> Unit"
+                    params += "kssOnCancelled_: () -> Unit"
+
+                    appendLine()
+                    appendLine("    fun ${entry.bridgeId}(")
+                    for (param in params) appendLine("        $param,")
+                    appendLine("    ): KotlinSwiftSuspendHandle = launchSuspend({ _ -> }, kssOnFailure_, kssOnCancelled_) {")
+                    appendLine("        val res = $callExpr")
+                    appendLine("        if (res.isSuccess) {")
+                    if (retKotlinType != null) {
+                        appendLine("            kssOnSuccess_(res.getOrNull() as $retKotlinType)")
+                    } else {
+                        appendLine("            kssOnSuccess_()")
+                    }
+                    appendLine("        } else {")
+                    appendLine("            kssOnResultFailure_(res.exceptionOrNull()!!)")
+                    appendLine("        }")
+                    appendLine("    }")
+                }
+                is SuspendReturnBridge.Either -> {
+                    val retKotlinType = rb.successType?.let {
+                        resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
+                    }
+                    val failKotlinType = resolveKotlinType(rb.failureType, owner, scanResult, useKotlinxDatetimeInstant)
+                    params += if (retKotlinType != null) "kssOnSuccess_: ($retKotlinType) -> Unit" else "kssOnSuccess_: () -> Unit"
+                    params += "kssOnResultFailure_: ($failKotlinType) -> Unit"
+                    params += "kssOnFailure_: (Throwable) -> Unit"
+                    params += "kssOnCancelled_: () -> Unit"
+
+                    appendLine()
+                    appendLine("    fun ${entry.bridgeId}(")
+                    for (param in params) appendLine("        $param,")
+                    appendLine("    ): KotlinSwiftSuspendHandle = launchSuspend({ _ -> }, kssOnFailure_, kssOnCancelled_) {")
+                    appendLine("        when (val res = $callExpr) {")
+                    if (retKotlinType != null) {
+                        appendLine("            is ${rb.eitherSpec.rightSubtypeFqName} -> kssOnSuccess_(res.${rb.eitherSpec.rightPropertyName} as $retKotlinType)")
+                    } else {
+                        appendLine("            is ${rb.eitherSpec.rightSubtypeFqName} -> kssOnSuccess_()")
+                    }
+                    appendLine("            is ${rb.eitherSpec.leftSubtypeFqName} -> kssOnResultFailure_(res.${rb.eitherSpec.leftPropertyName} as $failKotlinType)")
+                    appendLine("        }")
+                    appendLine("    }")
+                }
+                SuspendReturnBridge.Standard -> {
+                    val retKotlinType = fn.returnType?.let {
+                        resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
+                    }
+                    if (retKotlinType != null) {
+                        params += "kssOnSuccess_: ($retKotlinType) -> Unit"
+                    } else {
+                        params += "kssOnSuccess_: () -> Unit"
+                    }
+                    params += "kssOnFailure_: (Throwable) -> Unit"
+                    params += "kssOnCancelled_: () -> Unit"
+
+                    appendLine()
+                    appendLine("    fun ${entry.bridgeId}(")
+                    for (param in params) appendLine("        $param,")
+                    if (retKotlinType != null) {
+                        appendLine("    ): KotlinSwiftSuspendHandle = launchSuspend(kssOnSuccess_, kssOnFailure_, kssOnCancelled_) {")
+                    } else {
+                        appendLine("    ): KotlinSwiftSuspendHandle = launchSuspend({ _ -> kssOnSuccess_() }, kssOnFailure_, kssOnCancelled_) {")
+                    }
+                    appendLine("        $callExpr")
+                    appendLine("    }")
+                }
             }
-            if (retKotlinType != null) {
-                appendLine("    ): KotlinSwiftSuspendHandle = launchSuspend(kssOnSuccess_, kssOnFailure_, kssOnCancelled_) {")
-            } else {
-                appendLine("    ): KotlinSwiftSuspendHandle = launchSuspend({ _ -> kssOnSuccess_() }, kssOnFailure_, kssOnCancelled_) {")
-            }
-            appendLine("        $callExpr")
-            appendLine("    }")
         }
 
         appendLine("}")

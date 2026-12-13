@@ -361,5 +361,6 @@ class KDocGeneratorTest {
             override val enabled: Boolean = kdocEnabled
         }
         override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {}
+        override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {}
     }
 }

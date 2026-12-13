@@ -265,5 +265,6 @@ class ValueClassGeneratorTest {
         }
         override val kdoc: KDocSettings = object : KDocSettings {}
         override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {}
+        override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {}
     }
 }

@@ -105,6 +105,22 @@ Replaces Kotlin/Native's non-cancellable Objective-C `completionHandler` export 
 - **Cooperative Swift `withTaskCancellationHandler` wrappers (`KotlinSuspendFunctions.swift`):** Hides Kotlin/Native's raw `...WithCompletionHandler:` / `...completionHandler:` selectors in `KotlinModules.apinotes` and exposes exact-name `async throws` methods on classes, interfaces, objects, hidden Kotlin enums, hidden sealed enums, bridged `value class` structs, and top-level functions. Cancelling a Swift `Task` or SwiftUI `.task` immediately invokes `handle.cancel()`, running Kotlin's `CancellationException` / `finally` cleanup before resuming Swift with `CancellationError()`. Other Kotlin `Throwable`s are delivered as Swift `Error` via `throwable.asError()`.
 - **Full interop integration:** Refines parameter and return types (primitives & bit-size integers, Optionals, collections, native Swift enums, sealed enums, Foundation types, `value class` wrappers, and `Flow`/`StateFlow`/`SharedFlow` returns), preserves Kotlin default parameter values, strips ARC `do*` prefixes, supports `@SwiftName("...")`, deduplicates `override suspend fun` wrappers on subclasses whose base already emits them, and preserves KDoc comments as Swift DocC.
 
+### `kotlin.Result<T>`, `Either<E, T>` & Typed `throws` (`resultsAndThrows`)
+Kotlin/Native exports `kotlin.Result<T>` (a `value class`) as `Any?`, `@Throws` as untyped `NSError` throws, and `Either<E, T>` as an opaque generic. This feature replaces them with idiomatic Swift (`KotlinResultsAndThrows.swift` + on-demand `KotlinSwiftResultBridge.kt` + `KotlinModules.apinotes`):
+
+| Kotlin | Swift |
+| --- | --- |
+| `fun parse(raw: String): Result<Int>` / `val last: Result<T>` | `func parse(raw: String) -> Result<Int32, any Error>` / `var last: Result<T, any Error>` |
+| `fun applyCoupon(code: String): Either<CheckoutError, Long>` | `func applyCoupon(code: String) throws(CheckoutError) -> Int` |
+| `@Throws(PaymentDeclinedException::class) fun authorize(...)` | `func authorize(...) throws(PaymentDeclinedException) -> ...` |
+| `@Throws(A::class, B::class) fun refund(...)` | `func refund(...) throws` |
+| `suspend fun submit(): Either<CheckoutError, Receipt>` | `func submit() async throws -> Result<Receipt, CheckoutError>` (`suspendEitherStyle: result`) or `async throws(KotlinSuspendError<CheckoutError>) -> Receipt` (`typedThrows`) |
+| `suspend fun rate(): Result<Double>` | `func rate() async throws -> Result<Double, any Error>` |
+
+- **`Error` conformances:** `KotlinThrowable` conforms to `Error` / `LocalizedError` (`errorDescription` = Kotlin `message`), so Kotlin exceptions are caught as their own Swift classes (no `NSError` round-trip, including in `suspend` wrappers). `Either` failure types (e.g. sealed domain-error enums) get `Error` + `@unchecked Sendable` conformances (skipping types already `Sendable` via `@Immutable` and Kotlin exception subclasses, which inherit `Error`).
+- **`Either` detection:** Each `eitherTypes` entry matching a scanned 2-type-parameter sealed hierarchy is destructured via its auto-detected left/right subtypes; external names fall back to Arrow's `arrow.core.Either.Left` / `.Right` (`.value`). `Either`s whose failure type can't conform to `Error` (e.g. `Either<String, T>`) keep their standard export.
+- **No double wrapping:** Bridged declarations are excluded from refined members, Kotlin `enum` / `value class` forwarding, and top-level bridging, and their raw Objective-C selectors (including `...AndReturnError:` / `...error:` variants) are hidden in API Notes. Full type refinement, default arguments, `@SwiftName`, ARC `do*` cleanup, and DocC docs apply.
+
 ## Configuration
 
 Register in `project.yaml`:
@@ -174,6 +190,11 @@ plugins:
       enabled: true
     suspendFunctions:
       enabled: true
+      exclude: []
+    resultsAndThrows:
+      enabled: true
+      eitherTypes: [Either]          # simple or fully-qualified names (e.g. arrow.core.Either)
+      suspendEitherStyle: result     # result | typedThrows
       exclude: []
 ```
 

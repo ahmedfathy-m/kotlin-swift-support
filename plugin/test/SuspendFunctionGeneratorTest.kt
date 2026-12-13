@@ -347,6 +347,7 @@ class SuspendFunctionGeneratorTest {
         flowsEnabled: Boolean = false,
         suspendEnabled: Boolean = true,
         suspendExclude: List<String> = emptyList(),
+        resultsAndThrowsEnabled: Boolean = false,
     ): Settings = object : Settings {
         override val sourceModules: List<String> = listOf(".")
         override val outputDir: String = "generated"
@@ -371,6 +372,9 @@ class SuspendFunctionGeneratorTest {
         override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {
             override val enabled: Boolean = suspendEnabled
             override val exclude: List<String> = suspendExclude
+        }
+        override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {
+            override val enabled: Boolean = resultsAndThrowsEnabled
         }
     }
 }

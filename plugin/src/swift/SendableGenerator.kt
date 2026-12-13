@@ -40,6 +40,23 @@ internal class SendableGenerator {
         return GeneratedSwiftFile(fileName = SWIFT_FILE_NAME, content = content)
     }
 
+    /**
+     * Swift type names that [generate] conforms to `Sendable` for the same inputs (other generators use
+     * this to avoid emitting a redundant `@unchecked Sendable` conformance).
+     */
+    fun conformedSwiftNames(
+        types: List<ImmutableType>,
+        hierarchyFqNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String> = emptyMap(),
+        valueClassFqNames: Set<String> = emptySet(),
+    ): Set<String> = types.mapNotNull { type ->
+        conformanceLine(type, hierarchyFqNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassFqNames)
+            ?.removePrefix("extension ")
+            ?.substringBefore(':')
+    }.toSet()
+
     private fun conformanceLine(
         type: ImmutableType,
         hierarchyFqNames: Set<String>,

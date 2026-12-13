@@ -27,6 +27,9 @@ struct ShowcaseHomeView: View {
                     NavigationLink("Cancellable suspend → async throws") {
                         SuspendFunctionsShowcaseView()
                     }
+                    NavigationLink("Result & Either → typed throws") {
+                        ResultsAndThrowsShowcaseView()
+                    }
                     NavigationLink("Primitives & 64-bit Unboxing") {
                         PrimitivesShowcaseView()
                     }

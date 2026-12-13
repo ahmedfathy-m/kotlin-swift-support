@@ -106,6 +106,9 @@ interface Settings {
 
     /** Configuration for bridging Kotlin `suspend` functions to cancellable Swift `async` / `async throws` functions. */
     val suspendFunctions: SuspendFunctionsSettings
+
+    /** Configuration for bridging `kotlin.Result<T>`, `Either<E, T>`, and `@Throws` functions to Swift `Result` and Swift 6 typed `throws`. */
+    val resultsAndThrows: ResultsAndThrowsSettings
 }
 
 @Configurable
@@ -295,6 +298,35 @@ interface SuspendFunctionsSettings {
      * `suspend` functions so cancelling a Swift `Task` immediately cancels the Kotlin coroutine.
      */
     val enabled: Boolean get() = true
+
+    /** Simple names, relative qualified names, or fully-qualified names of types or top-level files/functions to exclude. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface ResultsAndThrowsSettings {
+    /**
+     * Bridges `kotlin.Result<T>` to Swift `Result<T, any Error>`, bridges configured `Either<E, T>`
+     * types to Swift 6 typed `throws(E)` (sync) / `Result<T, E>` or `KotlinSuspendError<E>` (suspend),
+     * conforms `KotlinThrowable` and `Either` error enums to Swift `Error`, and upgrades sync
+     * single-exception `@Throws` functions to Swift 6 typed `throws(E)`.
+     */
+    val enabled: Boolean get() = true
+
+    /**
+     * Simple names or fully-qualified names of 2-type-argument left-failure / right-success types
+     * (e.g. `Either`, `arrow.core.Either`, `Outcome`) to bridge as typed error results.
+     */
+    val eitherTypes: List<String> get() = listOf("Either")
+
+    /**
+     * How `suspend` functions returning a bridged `Either<E, T>` are exposed to Swift:
+     * - `"result"` (default): `async throws -> Result<T, E>` (cancellation throws `CancellationError`,
+     *   domain failures are exhaustive `.failure(E)`).
+     * - `"typedThrows"`: `async throws(KotlinSuspendError<E>) -> T` (exhaustive typed catch with
+     *   `.failure(E)`, `.cancelled`, and `.unexpected(any Error)`).
+     */
+    val suspendEitherStyle: String get() = "result"
 
     /** Simple names, relative qualified names, or fully-qualified names of types or top-level files/functions to exclude. */
     val exclude: List<String> get() = emptyList()

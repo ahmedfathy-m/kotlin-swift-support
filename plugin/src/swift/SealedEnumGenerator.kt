@@ -327,15 +327,25 @@ class SealedEnumGenerator(
                     val typeSubstitutions = buildTypeParamSubstitutions(hierarchy, subtype)
                     val fields = subtypeFieldMap.getValue(subtype)
 
+                    // Objective-C generic classes are invariant in Swift: `__EitherLeft<L>` subclasses
+                    // `__Either<L, KotlinNothing>`, which does not convert to the erased
+                    // `__Either<AnyObject, AnyObject>`. Lightweight generics are erased at runtime, so
+                    // re-typing the same reference is safe.
+                    val subtypeParamNames = subtype.typeParameters.map { it.name }.toSet()
+                    val needsErasedCast = hierarchy.kind == SealedKind.CLASS && hierarchy.isGeneric &&
+                        subtype.supertypeTypeArguments.any { it.name !in subtypeParamNames }
+                    fun erased(expr: String): String =
+                        if (needsErasedCast) "unsafeBitCast($expr, to: $sealedKotlinType.self)" else expr
+
                     when (subtype.kind) {
                         SubtypeKind.OBJECT, SubtypeKind.DATA_OBJECT -> {
                             appendLine("        case .$caseName:")
-                            appendLine("            return $subtypeSwiftName.shared")
+                            appendLine("            return ${erased("$subtypeSwiftName.shared")}")
                         }
                         SubtypeKind.SEALED_CLASS, SubtypeKind.SEALED_INTERFACE -> {
                             appendLine("        case .$caseName(let value):")
                             val expr = if (hideKotlinTypes) "value.sealedValue" else "value"
-                            appendLine("            return $expr")
+                            appendLine("            return ${erased(expr)}")
                         }
                         SubtypeKind.CLASS, SubtypeKind.DATA_CLASS -> {
                             if (fields.isEmpty()) {
@@ -363,7 +373,7 @@ class SealedEnumGenerator(
                                     valueClassMap = valueClassMap,
                                 )
                             }
-                            appendLine("            return $ctorType($ctorArgs)")
+                            appendLine("            return ${erased("$ctorType($ctorArgs)")}")
                         }
                     }
                 }
