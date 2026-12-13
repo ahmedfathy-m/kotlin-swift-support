@@ -1,0 +1,7 @@
+modules:
+  - iosApp
+  - plugin
+  - shared
+
+plugins:
+  - ./plugin

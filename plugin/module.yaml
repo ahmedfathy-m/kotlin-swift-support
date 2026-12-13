@@ -1,0 +1,12 @@
+product: jvm/amper-plugin
+
+pluginInfo:
+  id: kotlin-swift-support
+  settingsClass: com.fathy.kotlinswiftsupport.Settings
+
+settings:
+  jvm:
+    jdk:
+      version: 21
+  kotlin:
+    version: 2.5.0

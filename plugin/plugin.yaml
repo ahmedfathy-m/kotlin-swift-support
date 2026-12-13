@@ -1,0 +1,14 @@
+tasks:
+  generateSwiftSupport:
+    action: !com.fathy.kotlinswiftsupport.tasks.generateSwiftSupport
+      moduleRootDir: ${module.rootDir}
+      markerDir: ${taskOutputDir}
+      settings: ${pluginSettings}
+
+generated:
+  sources:
+    - language: kotlin
+      directory: ${tasks.generateSwiftSupport.action.markerDir}
+
+commands:
+  - generateSwiftSupport

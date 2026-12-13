@@ -1,0 +1,866 @@
+package com.fathy.kotlinswiftsupport.parser
+
+import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
+import com.fathy.kotlinswiftsupport.model.Visibility
+
+internal data class ScannedSource(
+    val path: String,
+    val content: String,
+)
+
+internal data class ScannedProperty(
+    val name: String,
+    val type: KotlinTypeRef?,
+    val visibility: Visibility,
+    val isOverride: Boolean,
+    val isNullLiteral: Boolean = false,
+    /** Declared with `var` (including `lateinit var`). */
+    val isMutable: Boolean = false,
+    val isLateinit: Boolean = false,
+    /** Delegate expression head for `val x by lazy { ... }` (`"lazy"`), or null when not delegated. */
+    val delegate: String? = null,
+)
+
+internal data class ScannedTypeDecl(
+    val simpleName: String,
+    val packageName: String,
+    val enclosingNames: List<String>,
+    val enclosingAreNonGenericClasses: List<Boolean>,
+    val isInterface: Boolean,
+    val isObject: Boolean,
+    val modifiers: Set<String>,
+    val annotations: List<String>,
+    val typeParameters: List<String>,
+    val supertypeNames: List<String>,
+    /** Supertypes written as constructor calls (`: Base()`), i.e. classes rather than interfaces. */
+    val supertypesWithConstructorCall: Set<String> = emptySet(),
+    val properties: List<ScannedProperty>,
+    val hasNonPropertyIdParam: Boolean,
+    val imports: Map<String, String>,
+    val sourcePath: String,
+    val line: Int,
+) {
+    val relativeQualifiedName: String
+        get() = (enclosingNames + simpleName).joinToString(".")
+
+    val fqName: String
+        get() = if (packageName.isEmpty()) relativeQualifiedName else "$packageName.$relativeQualifiedName"
+
+    val visibility: Visibility
+        get() = when {
+            "private" in modifiers -> Visibility.PRIVATE
+            "internal" in modifiers -> Visibility.INTERNAL
+            "protected" in modifiers -> Visibility.PROTECTED
+            else -> Visibility.PUBLIC
+        }
+
+    val isSealed: Boolean get() = "sealed" in modifiers
+    val isEnum: Boolean get() = "enum" in modifiers
+    val isAnnotation: Boolean get() = "annotation" in modifiers
+    val isCompanion: Boolean get() = "companion" in modifiers
+    val isValueOrInline: Boolean get() = "value" in modifiers || "inline" in modifiers
+    val isData: Boolean get() = "data" in modifiers
+    val isOpenOrAbstract: Boolean get() = "open" in modifiers || "abstract" in modifiers
+    val isNonGenericClass: Boolean
+        get() = !isInterface && !isObject && !isEnum && !isAnnotation && typeParameters.isEmpty()
+}
+
+/**
+ * Whether this declaration carries [annotationName] (a simple name matches any package, including an
+ * aliased import; a fully-qualified name must match the import or the declaration's own package).
+ */
+internal fun ScannedTypeDecl.hasAnnotation(annotationName: String): Boolean {
+    val isFqnConfig = '.' in annotationName
+    val expectedSimple = annotationName.substringAfterLast('.')
+    return annotations.any { raw ->
+        if (raw == annotationName) return@any true
+        val simple = raw.substringAfterLast('.')
+        if (!isFqnConfig) {
+            if (simple == expectedSimple) return@any true
+            val resolved = imports[raw]
+            resolved != null && resolved.substringAfterLast('.') == expectedSimple
+        } else {
+            val resolved = imports[raw]
+            resolved == annotationName ||
+                (packageName.isNotEmpty() && "$packageName.$raw" == annotationName)
+        }
+    }
+}
+
+/**
+ * Resolves a type name as written inside [owner]'s file (simple, nested, imported or fully-qualified)
+ * to a scanned declaration.
+ */
+internal fun resolveScannedType(
+    owner: ScannedTypeDecl,
+    rawName: String,
+    byFqName: Map<String, ScannedTypeDecl>,
+    bySimpleName: Map<String, List<ScannedTypeDecl>>,
+): ScannedTypeDecl? {
+    byFqName[rawName]?.let { return it }
+    owner.imports[rawName]?.let { importedFq -> byFqName[importedFq]?.let { return it } }
+    val firstSegment = rawName.substringBefore('.')
+    if (firstSegment != rawName) {
+        owner.imports[firstSegment]?.let { importedPrefix ->
+            val combined = "$importedPrefix.${rawName.substringAfter('.')}"
+            byFqName[combined]?.let { return it }
+        }
+    }
+    if (owner.packageName.isNotEmpty()) {
+        byFqName["${owner.packageName}.$rawName"]?.let { return it }
+    }
+    val simple = rawName.substringAfterLast('.')
+    val candidates = bySimpleName[simple].orEmpty()
+    return candidates.singleOrNull()
+        ?: candidates.firstOrNull { it.packageName == owner.packageName }
+}
+
+/**
+ * Lightweight per-file declaration scanner shared by the `@Identifiable` and `@Immutable` validators:
+ * records every class/interface/object with its annotations, modifiers, supertypes and properties.
+ */
+internal class KotlinDeclarationScanner(
+    private val tokens: List<Token>,
+    private val sourcePath: String,
+) {
+    private var idx = 0
+    private var packageName = ""
+    private val imports = mutableMapOf<String, String>()
+    private val decls = mutableListOf<ScannedTypeDecl>()
+
+    fun parseFile(): List<ScannedTypeDecl> {
+        while (!isAtEnd()) {
+            when {
+                current().kind == TokenKind.AT && peek(1).kind == TokenKind.IDENTIFIER && peek(1).text == "file" && peek(2).kind == TokenKind.COLON -> {
+                    readAnnotationName() // skip @file:...
+                }
+                checkIdentifier("package") -> parsePackage()
+                checkIdentifier("import") -> parseImport()
+                else -> parseTopLevelOrMember(
+                    enclosingNames = emptyList(),
+                    enclosingAreNonGenericClasses = emptyList(),
+                )
+            }
+        }
+        return decls
+    }
+
+    private fun parsePackage() {
+        val line = current().line
+        advance()
+        val parts = mutableListOf<String>()
+        while (!isAtEnd() && current().line == line && current().kind != TokenKind.SEMICOLON) {
+            if (current().kind == TokenKind.IDENTIFIER) parts += current().text
+            advance()
+        }
+        if (current().kind == TokenKind.SEMICOLON) advance()
+        packageName = parts.joinToString(".")
+    }
+
+    private fun parseImport() {
+        val line = current().line
+        advance() // import
+        val parts = mutableListOf<String>()
+        var alias: String? = null
+        while (!isAtEnd() && current().line == line && current().kind != TokenKind.SEMICOLON) {
+            when {
+                checkIdentifier("as") -> {
+                    advance()
+                    if (current().kind == TokenKind.IDENTIFIER) {
+                        alias = current().text
+                        advance()
+                    }
+                }
+                current().kind == TokenKind.STAR -> {
+                    parts += "*"
+                    advance()
+                }
+                current().kind == TokenKind.IDENTIFIER -> {
+                    parts += current().text
+                    advance()
+                }
+                else -> advance()
+            }
+        }
+        if (current().kind == TokenKind.SEMICOLON) advance()
+        if (parts.isNotEmpty() && parts.last() != "*") {
+            val fq = parts.joinToString(".")
+            val key = alias ?: parts.last()
+            imports[key] = fq
+        }
+    }
+
+    private fun parseTopLevelOrMember(
+        enclosingNames: List<String>,
+        enclosingAreNonGenericClasses: List<Boolean>,
+    ) {
+        if (isAtEnd() || current().kind == TokenKind.RBRACE) return
+        val (annotations, modifiers, startLine) = readAnnotationsAndModifiers()
+        if (isAtEnd() || current().kind == TokenKind.RBRACE) return
+
+        when {
+            checkIdentifier("class") -> parseDecl(
+                isInterface = false,
+                isObject = false,
+                annotations = annotations,
+                modifiers = modifiers,
+                startLine = startLine,
+                enclosingNames = enclosingNames,
+                enclosingAreNonGenericClasses = enclosingAreNonGenericClasses,
+            )
+            checkIdentifier("interface") -> parseDecl(
+                isInterface = true,
+                isObject = false,
+                annotations = annotations,
+                modifiers = modifiers,
+                startLine = startLine,
+                enclosingNames = enclosingNames,
+                enclosingAreNonGenericClasses = enclosingAreNonGenericClasses,
+            )
+            checkIdentifier("object") -> {
+                if (peek(1).kind == TokenKind.COLON || peek(1).kind == TokenKind.LBRACE) {
+                    advance()
+                    skipUntilBodyAndSkipBody()
+                } else {
+                    parseDecl(
+                        isInterface = false,
+                        isObject = true,
+                        annotations = annotations,
+                        modifiers = modifiers,
+                        startLine = startLine,
+                        enclosingNames = enclosingNames,
+                        enclosingAreNonGenericClasses = enclosingAreNonGenericClasses,
+                    )
+                }
+            }
+            checkIdentifier("fun") || checkIdentifier("val") || checkIdentifier("var") ||
+                checkIdentifier("init") || checkIdentifier("constructor") || checkIdentifier("typealias") -> {
+                skipNonTypeDeclaration()
+            }
+            else -> {
+                if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                else advance()
+            }
+        }
+    }
+
+    private fun parseDecl(
+        isInterface: Boolean,
+        isObject: Boolean,
+        annotations: List<String>,
+        modifiers: Set<String>,
+        startLine: Int,
+        enclosingNames: List<String>,
+        enclosingAreNonGenericClasses: List<Boolean>,
+    ) {
+        val declLine = if (startLine > 0) startLine else current().line
+        advance() // class / interface / object
+        val isCompanion = "companion" in modifiers
+        val name = if (current().kind == TokenKind.IDENTIFIER) {
+            current().text.also { advance() }
+        } else if (isCompanion) {
+            "Companion"
+        } else {
+            return
+        }
+
+        val typeParameters = if (current().kind == TokenKind.LT) parseTypeParameterNames() else emptyList()
+        val properties = mutableListOf<ScannedProperty>()
+        var hasNonPropertyIdParam = false
+
+        if (!isInterface && !isObject) {
+            hasNonPropertyIdParam = parsePrimaryConstructorProps(properties)
+        }
+
+        val supertypeNames = mutableListOf<String>()
+        val supertypesWithConstructorCall = mutableSetOf<String>()
+        if (current().kind == TokenKind.COLON) {
+            advance()
+            parseSupertypeList(supertypeNames, supertypesWithConstructorCall)
+        }
+
+        if (checkIdentifier("where")) {
+            advance()
+            while (!isAtEnd() && current().kind != TokenKind.LBRACE && current().kind != TokenKind.RBRACE) {
+                if (isDeclarationStart()) break
+                advance()
+            }
+        }
+
+        val selfIsNonGenericClass = !isInterface && !isObject && "enum" !in modifiers &&
+            "annotation" !in modifiers && typeParameters.isEmpty()
+
+        if (current().kind == TokenKind.LBRACE) {
+            advance() // {
+            if ("enum" in modifiers) {
+                skipEnumEntriesUntilSemicolon()
+            }
+            val nestedNames = enclosingNames + name
+            val nestedNonGenericFlags = enclosingAreNonGenericClasses + selfIsNonGenericClass
+            while (!isAtEnd() && current().kind != TokenKind.RBRACE) {
+                val (memberAnns, memberMods, memberLine) = readAnnotationsAndModifiers()
+                if (isAtEnd() || current().kind == TokenKind.RBRACE) break
+
+                when {
+                    checkIdentifier("class") -> parseDecl(
+                        isInterface = false,
+                        isObject = false,
+                        annotations = memberAnns,
+                        modifiers = memberMods,
+                        startLine = memberLine,
+                        enclosingNames = nestedNames,
+                        enclosingAreNonGenericClasses = nestedNonGenericFlags,
+                    )
+                    checkIdentifier("interface") -> parseDecl(
+                        isInterface = true,
+                        isObject = false,
+                        annotations = memberAnns,
+                        modifiers = memberMods,
+                        startLine = memberLine,
+                        enclosingNames = nestedNames,
+                        enclosingAreNonGenericClasses = nestedNonGenericFlags,
+                    )
+                    checkIdentifier("object") -> {
+                        if (peek(1).kind == TokenKind.COLON || peek(1).kind == TokenKind.LBRACE) {
+                            advance()
+                            skipUntilBodyAndSkipBody()
+                        } else {
+                            parseDecl(
+                                isInterface = false,
+                                isObject = true,
+                                annotations = memberAnns,
+                                modifiers = memberMods,
+                                startLine = memberLine,
+                                enclosingNames = nestedNames,
+                                enclosingAreNonGenericClasses = nestedNonGenericFlags,
+                            )
+                        }
+                    }
+                    checkIdentifier("val") || checkIdentifier("var") -> {
+                        parseBodyProperty(memberMods, properties)
+                    }
+                    checkIdentifier("fun") || checkIdentifier("init") ||
+                        checkIdentifier("constructor") || checkIdentifier("typealias") -> {
+                        skipNonTypeDeclaration()
+                    }
+                    else -> {
+                        if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                        else advance()
+                    }
+                }
+            }
+            if (current().kind == TokenKind.RBRACE) advance()
+        }
+
+        decls += ScannedTypeDecl(
+            simpleName = name,
+            packageName = packageName,
+            enclosingNames = enclosingNames,
+            enclosingAreNonGenericClasses = enclosingAreNonGenericClasses,
+            isInterface = isInterface,
+            isObject = isObject,
+            modifiers = modifiers,
+            annotations = annotations,
+            typeParameters = typeParameters,
+            supertypeNames = supertypeNames,
+            supertypesWithConstructorCall = supertypesWithConstructorCall,
+            properties = properties,
+            hasNonPropertyIdParam = hasNonPropertyIdParam,
+            imports = imports.toMap(),
+            sourcePath = sourcePath,
+            line = declLine,
+        )
+    }
+
+    private fun skipEnumEntriesUntilSemicolon() {
+        while (!isAtEnd() && current().kind != TokenKind.RBRACE) {
+            when (current().kind) {
+                TokenKind.SEMICOLON -> { advance(); return }
+                TokenKind.LPAREN -> skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+                TokenKind.LBRACE -> skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                TokenKind.LBRACKET -> skipBalanced(TokenKind.LBRACKET, TokenKind.RBRACKET)
+                else -> advance()
+            }
+        }
+    }
+
+    private fun parsePrimaryConstructorProps(properties: MutableList<ScannedProperty>): Boolean {
+        val savedIdx = idx
+        skipAnnotationsOnly()
+        while (current().kind == TokenKind.IDENTIFIER && current().text in VISIBILITY_MODIFIERS) advance()
+        if (checkIdentifier("constructor")) advance()
+        if (current().kind != TokenKind.LPAREN) {
+            idx = savedIdx
+            return false
+        }
+
+        var hasNonPropertyIdParam = false
+        advance() // (
+        while (!isAtEnd() && current().kind != TokenKind.RPAREN) {
+            skipAnnotationsOnly()
+            val mods = mutableSetOf<String>()
+            while (current().kind == TokenKind.IDENTIFIER && current().text in PARAM_MODIFIERS) {
+                mods += current().text
+                advance()
+            }
+            val isMutableProp = checkIdentifier("var")
+            val isProp = if (checkIdentifier("val") || checkIdentifier("var")) {
+                advance()
+                true
+            } else {
+                false
+            }
+            if (current().kind != TokenKind.IDENTIFIER) {
+                skipToNextParamOrEnd()
+                continue
+            }
+            val propName = current().text
+            advance()
+            val typeRef = if (current().kind == TokenKind.COLON) {
+                advance()
+                parseTypeRef()
+            } else {
+                null
+            }
+            if (current().kind == TokenKind.EQUALS) {
+                advance()
+                skipToNextParamOrEnd()
+            }
+            if (isProp) {
+                properties += ScannedProperty(
+                    name = propName,
+                    type = typeRef,
+                    visibility = visibilityOf(mods),
+                    isOverride = "override" in mods,
+                    isMutable = isMutableProp,
+                )
+            } else if (propName == "id") {
+                hasNonPropertyIdParam = true
+            }
+            if (current().kind == TokenKind.COMMA) advance()
+        }
+        if (current().kind == TokenKind.RPAREN) advance()
+        return hasNonPropertyIdParam
+    }
+
+    private fun parseBodyProperty(
+        modifiers: Set<String>,
+        properties: MutableList<ScannedProperty>,
+    ) {
+        val isMutable = checkIdentifier("var")
+        advance() // val / var
+        if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
+        // Skip extension properties (`val Foo.id: Long`).
+        if (current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT) {
+            skipRestOfProperty()
+            return
+        }
+        val propName = current().text
+        advance()
+        var typeRef = if (current().kind == TokenKind.COLON) {
+            advance()
+            parseTypeRef()
+        } else {
+            null
+        }
+        val delegate = if (checkIdentifier("by")) {
+            peek(1).takeIf { it.kind == TokenKind.IDENTIFIER }?.text ?: "?"
+        } else {
+            null
+        }
+        var isNullLiteral = false
+        if (typeRef == null && current().kind == TokenKind.EQUALS) {
+            val inferred = inferSimpleLiteralTypeAfterEquals()
+            if (inferred == InferredLiteral.NULL) {
+                isNullLiteral = true
+            } else if (inferred is InferredLiteral.Type) {
+                typeRef = inferred.typeRef
+            }
+        }
+        skipRestOfProperty()
+
+        properties += ScannedProperty(
+            name = propName,
+            type = typeRef,
+            visibility = visibilityOf(modifiers),
+            isOverride = "override" in modifiers,
+            isNullLiteral = isNullLiteral,
+            isMutable = isMutable,
+            isLateinit = "lateinit" in modifiers,
+            delegate = delegate,
+        )
+    }
+
+    private sealed interface InferredLiteral {
+        data object Unknown : InferredLiteral
+        data object NULL : InferredLiteral
+        data class Type(val typeRef: KotlinTypeRef) : InferredLiteral
+    }
+
+    private fun inferSimpleLiteralTypeAfterEquals(): InferredLiteral {
+        // Look ahead past `=` without consuming tokens (skipRestOfProperty will advance past them).
+        var offset = 1
+        var hasUnarySign = false
+        if (peek(offset).kind == TokenKind.SYMBOL && (peek(offset).text == "-" || peek(offset).text == "+")) {
+            hasUnarySign = true
+            offset++
+        }
+        val tok = peek(offset)
+        val after = peek(offset + 1)
+        // Only infer if the expression is a single standalone literal (not `1 + foo` or `"a".length`).
+        val endsExpr = after.kind == TokenKind.EOF ||
+            after.kind == TokenKind.RBRACE ||
+            after.kind == TokenKind.SEMICOLON ||
+            after.line > tok.line
+        if (!endsExpr) return InferredLiteral.Unknown
+
+        return when (tok.kind) {
+            TokenKind.STRING -> if (!hasUnarySign) InferredLiteral.Type(KotlinTypeRef("String")) else InferredLiteral.Unknown
+            TokenKind.IDENTIFIER -> when {
+                !hasUnarySign && (tok.text == "true" || tok.text == "false") -> InferredLiteral.Type(KotlinTypeRef("Boolean"))
+                !hasUnarySign && tok.text == "null" -> InferredLiteral.NULL
+                else -> InferredLiteral.Unknown
+            }
+            TokenKind.LITERAL -> inferNumericOrCharLiteral(tok.text, hasUnarySign)
+            else -> InferredLiteral.Unknown
+        }
+    }
+
+    private fun inferNumericOrCharLiteral(raw: String, hasUnarySign: Boolean): InferredLiteral {
+        if (raw.startsWith("'") && raw.endsWith("'") && !hasUnarySign) {
+            return InferredLiteral.Type(KotlinTypeRef("Char"))
+        }
+        val lower = raw.lowercase()
+        return when {
+            lower.endsWith("ul") || lower.endsWith("lu") -> InferredLiteral.Type(KotlinTypeRef("ULong"))
+            lower.endsWith("u") -> InferredLiteral.Type(KotlinTypeRef("UInt"))
+            lower.endsWith("l") -> InferredLiteral.Type(KotlinTypeRef("Long"))
+            lower.endsWith("f") -> InferredLiteral.Type(KotlinTypeRef("Float"))
+            '.' in lower || 'e' in lower -> InferredLiteral.Type(KotlinTypeRef("Double"))
+            else -> InferredLiteral.Type(KotlinTypeRef("Int"))
+        }
+    }
+
+    private data class HeaderResult(
+        val annotations: List<String>,
+        val modifiers: Set<String>,
+        val startLine: Int,
+    )
+
+    private fun readAnnotationsAndModifiers(): HeaderResult {
+        val annotations = mutableListOf<String>()
+        val modifiers = mutableSetOf<String>()
+        var startLine = -1
+        while (!isAtEnd()) {
+            if (current().kind == TokenKind.AT) {
+                val annLine = current().line
+                val name = readAnnotationName()
+                if (name != null) {
+                    if (startLine == -1) startLine = annLine
+                    annotations += name
+                }
+            } else if (current().kind == TokenKind.IDENTIFIER && current().text in ALL_MODIFIERS) {
+                if (current().text == "fun" && peek(1).text != "interface") break
+                if (startLine == -1) startLine = current().line
+                modifiers += current().text
+                advance()
+            } else {
+                break
+            }
+        }
+        return HeaderResult(annotations, modifiers, startLine)
+    }
+
+    private fun readAnnotationName(): String? {
+        if (current().kind != TokenKind.AT) return null
+        advance() // @
+        var useSiteTarget: String? = null
+        if (current().kind == TokenKind.IDENTIFIER && peek(1).kind == TokenKind.COLON) {
+            useSiteTarget = current().text
+            advance() // target
+            advance() // :
+        }
+        if (current().kind == TokenKind.LBRACKET) {
+            skipBalanced(TokenKind.LBRACKET, TokenKind.RBRACKET)
+            return null
+        }
+        val parts = mutableListOf<String>()
+        if (current().kind == TokenKind.IDENTIFIER) {
+            parts += current().text
+            advance()
+            while (current().kind == TokenKind.DOT && peek(1).kind == TokenKind.IDENTIFIER) {
+                advance()
+                parts += current().text
+                advance()
+            }
+        }
+        if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
+        if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+        if (useSiteTarget == "file") return null
+        return parts.joinToString(".").ifEmpty { null }
+    }
+
+    private fun skipAnnotationsOnly() {
+        while (!isAtEnd() && current().kind == TokenKind.AT) {
+            readAnnotationName()
+        }
+    }
+
+    private fun parseTypeParameterNames(): List<String> {
+        advance() // <
+        val names = mutableListOf<String>()
+        var depth = 1
+        var expectName = true
+        while (!isAtEnd() && depth > 0) {
+            when (current().kind) {
+                TokenKind.LT -> { depth++; advance() }
+                TokenKind.GT -> { depth--; advance() }
+                TokenKind.COMMA -> {
+                    if (depth == 1) expectName = true
+                    advance()
+                }
+                TokenKind.COLON -> {
+                    if (depth == 1) expectName = false
+                    advance()
+                }
+                TokenKind.IDENTIFIER -> {
+                    if (depth == 1 && expectName && current().text !in setOf("in", "out", "reified")) {
+                        names += current().text
+                        expectName = false
+                    }
+                    advance()
+                }
+                else -> advance()
+            }
+        }
+        return names
+    }
+
+    private fun parseSupertypeList(out: MutableList<String>, constructorCalls: MutableSet<String>) {
+        while (!isAtEnd()) {
+            if (current().kind == TokenKind.LBRACE || current().kind == TokenKind.RBRACE || checkIdentifier("where")) break
+            skipAnnotationsOnly()
+            val ref = parseTypeRef() ?: break
+            out += ref.name
+            if (current().kind == TokenKind.LPAREN) {
+                constructorCalls += ref.name
+                skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+            }
+            if (checkIdentifier("by")) {
+                advance()
+                while (!isAtEnd() && current().kind != TokenKind.COMMA &&
+                    current().kind != TokenKind.LBRACE && current().kind != TokenKind.RBRACE && !checkIdentifier("where")
+                ) {
+                    if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+                    else advance()
+                }
+            }
+            if (current().kind == TokenKind.COMMA) advance() else break
+        }
+    }
+
+    private fun parseTypeRef(): KotlinTypeRef? {
+        skipAnnotationsOnly()
+        if (current().kind == TokenKind.STAR) {
+            advance()
+            return KotlinTypeRef("*", isStarProjection = true)
+        }
+        if (current().kind == TokenKind.IDENTIFIER && (current().text == "out" || current().text == "in")) advance()
+        if (checkIdentifier("suspend")) advance()
+        if (current().kind == TokenKind.LPAREN) {
+            skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+            if (current().kind == TokenKind.ARROW) { advance(); parseTypeRef() }
+            val nullable = if (current().kind == TokenKind.QUESTION) { advance(); true } else false
+            return KotlinTypeRef("Function", isNullable = nullable)
+        }
+        if (current().kind != TokenKind.IDENTIFIER) return null
+
+        val parts = mutableListOf(current().text)
+        advance()
+        while (current().kind == TokenKind.DOT && peek(1).kind == TokenKind.IDENTIFIER) {
+            advance()
+            parts += current().text
+            advance()
+        }
+        val args = if (current().kind == TokenKind.LT) {
+            advance()
+            val list = mutableListOf<KotlinTypeRef>()
+            while (!isAtEnd() && current().kind != TokenKind.GT) {
+                val arg = parseTypeRef()
+                if (arg != null) list += arg else advance()
+                if (current().kind == TokenKind.COMMA) advance()
+            }
+            if (current().kind == TokenKind.GT) advance()
+            list
+        } else {
+            emptyList()
+        }
+
+        val nullable = if (current().kind == TokenKind.QUESTION) { advance(); true } else false
+        if (current().kind == TokenKind.DOT && peek(1).kind == TokenKind.LPAREN) {
+            advance()
+            skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+            if (current().kind == TokenKind.ARROW) { advance(); parseTypeRef() }
+            return KotlinTypeRef("Function", isNullable = nullable)
+        }
+        return KotlinTypeRef(parts.joinToString("."), args, nullable)
+    }
+
+    private fun skipRestOfProperty() {
+        while (!isAtEnd() && current().kind != TokenKind.RBRACE) {
+            if (current().kind == TokenKind.EQUALS) {
+                advance()
+                skipExprUntilNextDecl()
+                continue
+            }
+            if (current().kind == TokenKind.LBRACE) {
+                skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                return
+            }
+            if (current().kind == TokenKind.IDENTIFIER &&
+                current().text in setOf("private", "internal", "protected") &&
+                peek(1).kind == TokenKind.IDENTIFIER && peek(1).text == "set"
+            ) {
+                advance()
+                advance()
+                if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+                if (current().kind == TokenKind.EQUALS) { advance(); skipExprUntilNextDecl() }
+                else if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                continue
+            }
+            if ((checkIdentifier("get") || checkIdentifier("set")) &&
+                (peek(1).kind == TokenKind.LPAREN || peek(1).kind == TokenKind.SEMICOLON || peek(1).line > current().line)
+            ) {
+                advance()
+                if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+                if (current().kind == TokenKind.EQUALS) { advance(); skipExprUntilNextDecl() }
+                else if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                continue
+            }
+            if (isDeclarationStart()) return
+            advance()
+        }
+    }
+
+    private fun skipRestOfFunction() {
+        var line = if (!isAtEnd()) current().line else -1
+        while (!isAtEnd() && current().kind != TokenKind.RBRACE) {
+            when (current().kind) {
+                TokenKind.LBRACE -> { skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE); return }
+                TokenKind.EQUALS -> { advance(); skipExprUntilNextDecl(); return }
+                TokenKind.LPAREN -> { skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN); line = tokens[idx - 1].line }
+                else -> {
+                    if (current().line > line && isDeclarationStart()) return
+                    line = current().line
+                    advance()
+                }
+            }
+        }
+    }
+
+    private fun skipExprUntilNextDecl() {
+        var line = if (!isAtEnd()) current().line else -1
+        while (!isAtEnd() && current().kind != TokenKind.RBRACE) {
+            if (current().kind == TokenKind.SEMICOLON) { advance(); return }
+            if (current().line > line && isDeclarationStart()) return
+            when (current().kind) {
+                TokenKind.LBRACE -> { skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE); line = tokens[idx - 1].line }
+                TokenKind.LPAREN -> { skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN); line = tokens[idx - 1].line }
+                TokenKind.LBRACKET -> { skipBalanced(TokenKind.LBRACKET, TokenKind.RBRACKET); line = tokens[idx - 1].line }
+                else -> { line = current().line; advance() }
+            }
+        }
+    }
+
+    private fun skipNonTypeDeclaration() {
+        val kw = current().text
+        advance()
+        when (kw) {
+            "init" -> if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+            "constructor" -> {
+                if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+                if (current().kind == TokenKind.COLON) {
+                    advance()
+                    if (current().kind == TokenKind.IDENTIFIER) advance()
+                    if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+                }
+                if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+            }
+            "fun" -> skipRestOfFunction()
+            else -> skipRestOfProperty()
+        }
+    }
+
+    private fun skipUntilBodyAndSkipBody() {
+        while (!isAtEnd() && current().kind != TokenKind.LBRACE && current().kind != TokenKind.RBRACE) {
+            if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+            else advance()
+        }
+        if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+    }
+
+    private fun skipToNextParamOrEnd() {
+        while (!isAtEnd() && current().kind != TokenKind.COMMA && current().kind != TokenKind.RPAREN) {
+            when (current().kind) {
+                TokenKind.LPAREN -> skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+                TokenKind.LBRACE -> skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                TokenKind.LBRACKET -> skipBalanced(TokenKind.LBRACKET, TokenKind.RBRACKET)
+                else -> advance()
+            }
+        }
+    }
+
+    private fun skipBalanced(open: TokenKind, close: TokenKind) {
+        if (current().kind != open) return
+        advance()
+        var depth = 1
+        while (!isAtEnd() && depth > 0) {
+            when (current().kind) {
+                open -> { depth++; advance() }
+                close -> { depth--; advance() }
+                else -> advance()
+            }
+        }
+    }
+
+    private fun visibilityOf(modifiers: Set<String>): Visibility = when {
+        "private" in modifiers -> Visibility.PRIVATE
+        "internal" in modifiers -> Visibility.INTERNAL
+        "protected" in modifiers -> Visibility.PROTECTED
+        else -> Visibility.PUBLIC
+    }
+
+    private fun isDeclarationStart(): Boolean {
+        val tok = current()
+        if (tok.kind == TokenKind.AT) return true
+        return tok.kind == TokenKind.IDENTIFIER && tok.text in DECL_START_KEYWORDS
+    }
+
+    private fun checkIdentifier(text: String): Boolean =
+        current().kind == TokenKind.IDENTIFIER && current().text == text
+
+    private fun current(): Token = tokens[idx]
+    private fun peek(offset: Int): Token = tokens.getOrElse(idx + offset) { tokens.last() }
+    private fun advance() { if (idx < tokens.size - 1) idx++ }
+    private fun isAtEnd(): Boolean = current().kind == TokenKind.EOF
+
+    private companion object {
+        val VISIBILITY_MODIFIERS = setOf("public", "internal", "private", "protected")
+        val ALL_MODIFIERS = setOf(
+            "public", "internal", "private", "protected",
+            "sealed", "data", "enum", "value", "inline", "inner",
+            "open", "abstract", "final", "expect", "actual",
+            "annotation", "fun", "external", "companion", "override",
+            "suspend", "operator", "infix", "tailrec", "const", "lateinit",
+        )
+        val PARAM_MODIFIERS = setOf(
+            "public", "internal", "private", "protected",
+            "override", "vararg", "crossinline", "noinline",
+            "open", "final", "abstract", "actual",
+        )
+        val DECL_START_KEYWORDS = ALL_MODIFIERS + setOf(
+            "class", "interface", "object", "val", "var",
+            "init", "constructor", "typealias", "package", "import",
+        )
+    }
+}

@@ -1,0 +1,18 @@
+product: ios/app
+
+apply:
+  - ../templates/kotlin.module-template.yaml
+
+dependencies:
+  - ../shared
+  - $libs.kotlinx.coroutines.core
+  - $libs.kotlinx.datetime
+
+plugins:
+  kotlin-swift-support:
+    enabled: true
+    generateSwift: true
+    platformBitSize: 64
+    sourceModules:
+      - ../shared
+      - .

@@ -1,0 +1,197 @@
+# kotlin-swift-support
+
+Local Kotlin Toolchain plugin (`jvm/amper-plugin`) that generates Swift interop helpers for Kotlin Multiplatform modules exported via Objective-C (`KotlinModules`).
+
+## Operations
+
+### Sealed classes & interfaces -> Swift enums (`sealedEnums`)
+Scans public Kotlin `sealed class` and `sealed interface` hierarchies (including subtypes declared in separate files within the same package) and generates a consolidated `SealedEnums.swift` + Clang API Notes (`KotlinModules.apinotes`):
+
+- **Hidden Kotlin types (`hideKotlinTypes: true`, default):** Marks every Kotlin sealed parent and subtype `SwiftPrivate: true` (`__LoadingState`, `__LoadingStateIdle`, `__AppRoute`, `__PostDetailRoute`, ...) in `KotlinModules.apinotes`, exposing only the generated Swift enums under the exact original Kotlin names (`LoadingState<T>`, `AppRoute`, `AppError`, `PostsListViewEvent`, `LaunchViewEffect`, ...). Empty sealed interfaces (such as empty `ViewEffect`s) are emitted as uninhabited `Sealed, Hashable` enums.
+- **Refined properties & functions:** Properties and non-`suspend` functions on public classes/interfaces/objects whose signatures reference hidden sealed types (e.g., `PostsListViewState.content`, `RefreshableViewState.refreshState`, `RootViewState.backStack`, `KoinBridge.postDetailViewModel(route:)`) are marked `SwiftPrivate: true` and replaced with exact-name Swift wrappers returning/accepting the Swift enums directly — no `.enum` / `.enum(as:)` calls in Swift code.
+- **`protocol Sealed` conformance:** Every generated enum conforms to `Sealed` (`associatedtype SealedType`, `var sealedValue: SealedType { get }`, `static func _fromSealed(_ value: SealedType) -> Self`) for seamless two-way bridging (including `Void` <-> `KotlinUnit` and inside `KotlinFlow<Effect>`).
+- **Destructured associated values:** `data object` / property-less subtypes become payload-less cases (`case idle`); subtypes with public `val`/`var` primary-constructor properties become destructured associated values (`case loaded(value: T)`, `case custom(n1: Int32, s2: String)`).
+- **Legacy side-by-side mode (`hideKotlinTypes: false`):** Keeps Kotlin sealed types visible and emits `*Enum` types with `.enum` / `.enum(as:)` extensions.
+
+### Kotlin `enum class` -> Native Swift `enum` (`enums`)
+Scans public Kotlin `enum class` declarations and generates native Swift `enum`s in `KotlinEnums.swift` + Clang API Notes (`KotlinModules.apinotes`):
+
+- **Hidden Kotlin enum classes (`hideKotlinTypes: true`, default):** Marks every Kotlin `enum class` `SwiftPrivate: true` (`__*`) in `KotlinModules.apinotes` and exposes a native Swift `enum` under the exact original Kotlin name (`CaseIterable`, `Hashable`, `Sendable`, `KotlinBridgedEnum`), with `lowerCamelCase` entry names, `name`, `ordinal`, and forwarded public properties/methods (with full primitive, sealed, and enum refinement).
+- **Full interop refinement:** Properties, functions, sealed enum cases, collections (`List`, `Set`, `Map`), `@Identifiable` conformances, and Flows referencing hidden Kotlin enums are automatically refined to accept/return the native Swift enum directly.
+- **Legacy side-by-side mode (`hideKotlinTypes: false`):** Keeps Kotlin enum classes visible and emits `*Enum` types with an `.enum` extension.
+
+### Kotlin Flows -> Swift `AsyncSequence` (`flows`)
+Adapts Kotlin `Flow<T>`, `SharedFlow<T>`, and `StateFlow<T>` into SKIE-style Swift `AsyncSequence` types (`KotlinFlow<Element>`, `KotlinSharedFlow<Element>`, `KotlinStateFlow<Element>`) and hides raw Objective-C Flow properties/methods behind Clang API Notes (`KotlinModules.apinotes`):
+
+- **Kotlin demand-driven bridge (`KotlinSwiftFlowBridge.kt`):** Generated into `generated.sources` and compiled into `KotlinModules`, using a `Channel.RENDEZVOUS` channel for backpressure, `StateFlow` conflation, clean finite-flow completion, and two-way cooperative cancellation.
+- **Framework refinement (`KotlinModules.apinotes`):** Marks declared Flow properties and methods `SwiftPrivate: true` (`__viewState`, `__effect`, ...) so raw `Kotlinx_coroutines_core*Flow` types are not exposed on Swift APIs. Applied automatically in Xcode via the `Apply Kotlin Swift Support` build phase right after `Build Kotlin`.
+- **Typed Swift replacements (`KotlinFlows.swift`):** Concrete classes and subclasses (e.g., `PostsListViewModel`, `LaunchViewModel`) expose exact-name properties (`viewState: KotlinStateFlow<PostsListViewState>`, `effect: KotlinFlow<LaunchViewEffect>`); generic Objective-C classes (e.g., `BaseViewModel`) expose type-inferred refinement methods (`viewState()`, `effect()`). Also includes convenience helpers (`Task.collect(_:action:)`, SwiftUI `View.collect(_:action:)`, and `KotlinStateFlow.await(until:)`).
+
+### Primitives & Nullable Unboxing (`primitives` + `platformBitSize`)
+Maps Kotlin integers according to the configured target `platformBitSize` (`64` default, or `32`) and eliminates Objective-C boxed primitive wrappers (`KotlinInt`, `KotlinLong`, `KotlinDouble`, `KotlinFloat`, `KotlinBoolean`, `KotlinByte`, `KotlinShort`, `KotlinUByte`, `KotlinUShort`, `KotlinUInt`, `KotlinULong`) from Swift APIs:
+
+- **64-bit (`platformBitSize: 64`, default):** Kotlin `Int` -> Swift `Int32`, Kotlin `Long` -> Swift `Int` (`UInt` -> `UInt32`, `ULong` -> `UInt`).
+- **32-bit (`platformBitSize: 32`):** Kotlin `Int` -> Swift `Int`, Kotlin `Long` -> Swift `Int64` (`UInt` -> `UInt`, `ULong` -> `UInt64`).
+- **Nullable & collection unboxing:** Nullable primitives (`Int?`, `Long?`, `Double?`, `Float?`, `Boolean?`, …) and primitive collections (`List<Int>`, `List<Long>`, `Set<Long>`, `Map<Int, Double>`, …) on public classes, interfaces, objects, sealed enum cases, and Flows are refined via `KotlinModules.apinotes` + Swift extensions to native Swift Optionals and collections (`Int32?`, `Int?`, `Double?`, `[Int32]`, `[Int]`, …). Mutable `var` properties receive both getters and setters.
+
+### Identifiable Bridging (`identifiable`)
+Bridges Kotlin types annotated with `@Identifiable` (`com.ems.tazkarti.models.swift.Identifiable`) to Swift's `Identifiable` protocol inside `KotlinModules.framework` (`IdentifiableConformances.swift`), enabling SwiftUI `List` and `ForEach` without `id: \.id`:
+
+- **Compile-time validation across all modules:** Enabled in validation-only mode (`generateSwift: false`) via `templates/kotlin.module-template.yaml` and in full generation mode (`generateSwift: true`) in `iosApp/module.yaml`. Any `@Identifiable` type fails compilation unless it is a public class, object, enum class, or hidden sealed type with a public, non-nullable `id` property whose Swift type conforms to `Hashable` (direct or inherited). Also emits a per-module `KotlinSwiftIdentifiableChecks_<module>.kt` check file so `kotlinc` verifies `instance.id` accessibility and non-nullability.
+- **Explicit `ID` typealias:** Emits `extension <Type>: Identifiable { public typealias ID = <SwiftType> }` (preventing silent fallback to Swift's `AnyObject` `ObjectIdentifier` default), plus a synthesized `public var id` switch for hidden sealed enums.
+
+### Default Arguments & Idiomatic `copy(...)` (`defaultsAndCopy`)
+Preserves Kotlin default parameter values in Swift and replaces Kotlin/Native's `doCopy(...)` on `data class`es (`KotlinDefaultsAndCopy.swift` + `KotlinModules.apinotes`):
+
+- **Convenience `init(...)` with defaults & refined types:** Hides Objective-C `initWith...` (`SwiftPrivate: true`, `init(__first:...)`) and emits `public convenience init(...)` with translated Swift default values (literals, `nil`, `[]`, `[:]`, hidden Kotlin/sealed enum cases, companion properties, zero-arg constructors) and refined Swift types (`Int`, native Swift enums, Optionals).
+- **Idiomatic `copy(...)` on `data class`es:** Hides Objective-C `doCopy...` and emits `public func copy(...) -> Self` with optional parameters (`T? = nil` for non-null properties; `T?? = .none` for nullable properties so callers can omit to keep unchanged, pass a value to update, or pass `.some(nil)` to explicitly clear to `nil`).
+- **Function default arguments:** Preserves default parameter values on public class/object/interface methods and `enum class` methods.
+
+### `@Immutable` -> Swift `Sendable` (`immutable`)
+Kotlin classes reach Swift as Objective-C classes, which Swift 6 treats as non-`Sendable`: sending a ViewState into a `Task.detached`, or across an actor boundary, is a data-race error. The plugin proves the Kotlin side immutable and then says so to Swift:
+
+- **Roots:** types annotated `@Immutable` (Compose's `androidx.compose.runtime.Immutable`, matched by simple name; configurable via `annotationName`).
+- **Deep validation, at build time, in every module:** no `var` / `lateinit var` (any visibility, including inherited ones), no delegates other than `lazy`, explicit property types, final classes (open/abstract ones could gain mutable subclasses). Every property type must itself be immutable:
+  - accepted: primitives, `String`, `Unit`, ranges, `Regex`, `Instant`, `Duration`, `Uuid`, kotlinx-datetime values; read-only `List` / `Set` / `Map` / `Collection`, `Pair` / `Triple` and kotlinx immutable collections whose type arguments are immutable; scanned classes, objects, enums and sealed hierarchies (every subtype) that pass the same rules, recursively; types listed in `assumeImmutable`;
+  - rejected (with the reason and the path to it): arrays (`ByteArray` included), `Mutable*` / `ArrayList` / `HashMap`..., function types, `Any`, Flows, channels, `Job`, `Iterable` / `Sequence` / `Iterator`, atomics, `StringBuilder`, non-sealed interfaces.
+  - Generic type parameters are checked at each use site (`LoadingState<Instant>` checks `Instant`).
+- **Errors fail the build**, e.g. `FoundationSampleViewState.kt:10: error: @Immutable on 'FoundationSampleViewState': property 'pass': 'MatchPass' (MatchPass.kt:20) → property 'qrPayload': 'ByteArray' is a mutable array`. Validation-only modules skip types outside their `sourceModules` (the iOS module re-checks with everything); give a module the modules its states reference (as `presentation` does with `models`) to catch those on Android too. A type the iOS module can't find is an error unless listed in `assumeImmutable`.
+- **Output (`SendableConformances.swift`)**, for the roots and every type proven immutable through them:
+  - exported classes/objects: `extension Post: @unchecked Sendable {}`;
+  - generated sealed enums: `extension LoadingState: @unchecked Sendable where T: Sendable {}` (conditional on the type arguments);
+  - skipped: bridged Kotlin enums (already `Sendable`), sealed subtypes (enum cases), interfaces, non-public types, and generic classes (Objective-C generics can't conform conditionally).
+- ViewModels, events and anything not reachable from an `@Immutable` type stay non-`Sendable`.
+
+### Date, Time, UUID, and Binary Type Bridging (`foundation`)
+Bridges Kotlin date/time/UUID/binary types to native Swift `Foundation` types across properties, functions, constructors, `copy(...)`, sealed enum cases, `enum class` members, collections (`List`/`Set`/`Map`), Flows (`KotlinFlow`/`KotlinStateFlow`/`KotlinSharedFlow`), and `@Identifiable`:
+
+- **Zero-dependency Kotlin stdlib types:** `kotlin.time.Instant` -> `Date`, `kotlin.time.Duration` -> `TimeInterval`, `kotlin.uuid.Uuid` -> `UUID`, `kotlin.ByteArray` -> `Data` (toggleable via `bridgeByteArray`).
+- **Optional `kotlinx.datetime` types:** `kotlinx.datetime.Instant` -> `Date`, `LocalDate` / `LocalTime` / `LocalDateTime` -> `DateComponents`, `TimeZone` -> `TimeZone`.
+- **On-demand Kotlin bridge (`KotlinSwiftFoundationBridge.kt`):** Emits conversion helpers into `generated.sources` ONLY for the Foundation types actually referenced in scanned sources (and deletes the file when none are used), so projects without `kotlinx-datetime` or without Foundation types incur zero extra dependencies or generated code.
+- **Literal defaults:** `90.minutes` -> `5400.0`, `Instant.fromEpochSeconds(n)` -> `Date(timeIntervalSince1970: n)`, `TimeZone.UTC` / `TimeZone.of("Africa/Cairo")` -> `TimeZone(identifier: ...)!`, and positional integer `LocalDate(2027, 1, 15)` / `LocalTime(23, 30)` / `LocalDateTime(...)` -> `DateComponents(year:month:day:...)`. Any other default expression makes the Swift parameter required instead of being mistranslated.
+- **`DateComponents` -> Kotlin limitation:** Swift's `DateComponents` is a loose bag of optional fields; kotlinx-datetime types are strict. The bridge reads the fields as plain numbers:
+  - `LocalDate` and `LocalDateTime` REQUIRE `year`, `month` and `day`. An unset field arrives as `NSDateComponentUndefined`, which the kotlinx-datetime constructor rejects.
+  - Unset `hour` / `minute` / `second` / `nanosecond` become `0` (`LocalTime`, `LocalDateTime`).
+  - Out-of-range values (`month: 13`, `day: 30` in February, `hour: 24`) are rejected the same way.
+  - A rejected value throws an `IllegalArgumentException` inside the bridge. The bridge isn't `@Throws`, so on iOS this **terminates the app**; it is not a catchable Swift error.
+  - Every other field (`calendar`, `timeZone`, `era`, `weekday`, ...) is ignored: the numbers are taken as ISO calendar values with no conversion. Build them with `Calendar(identifier: .gregorian)` (`calendar.dateComponents([.year, .month, .day], from: date)`), or start from a `DateComponents` that came from Kotlin and change fields on it.
+  - `TimeZone` -> Kotlin uses `TimeZone.of(identifier)`; an identifier kotlinx-datetime's tz database doesn't know also terminates the app (`Foundation`-only zones are rare).
+- **Value-class & generic safety:** Properly handles `kotlin.time.Duration` (a Kotlin `value class`) in both unboxed direct signatures (`Int64`) and boxed nullable/collection/Flow contexts (`Any?`), plus runtime generic cast branches in `KotlinSwiftSupport.swift` for `LoadingState<Date>`, `KotlinFlow<UUID>`, etc.
+
+### Clean Naming & Top-Level Bridging (`cleanNaming` + `@SwiftName`)
+Eliminates Objective-C `*Kt` file-facade wrappers, strips Objective-C ARC `do*` method prefixes, and supports `@SwiftName("...")` (`com.ems.tazkarti.models.swift.SwiftName`) for custom Swift names and argument labels:
+
+- **Top-level bridging (`bridgeTopLevel: true`, default):** Emits real module-level Swift functions and explicitly typed top-level properties into `KotlinTopLevel.swift` (with full primitive, enum, sealed, Foundation, and default-argument refinement). Hides fully-bridged `*Kt` facade classes in `KotlinModules.apinotes` (`__InitKoinKt`), or hides only the bridged `Class` methods when a file also has unbridged members (such as untyped `val`s or `suspend` functions).
+- **`do*` prefix cleanup (`stripDoPrefix: true`, default):** Automatically strips Kotlin/Native's Objective-C ARC `do` prefix on `init*`, `copy*`, `mutableCopy*`, `new*`, and `alloc*` methods (without touching non-ARC prefixes like `initialize`, `copyright`, or `newsletter`).
+- **`@SwiftName("...")`:** Customizes Swift names on classes, objects, interfaces, enums, sealed types, value classes (`@SwiftName("TicketPricer")`), properties (`@SwiftName("isVIP")`), and functions — either shorthand (`@SwiftName("startDI")`) or full labeled signatures including `_` (`@SwiftName("formatPrice(_:currency:)")`, `@SwiftName("reset()")`). Validated at compile time in both Android/KMP (`generateSwift: false`) and iOS builds.
+
+### Kotlin `value class` -> Type-Safe Swift Wrapper `struct`s (`valueClasses`)
+Restores compile-time type safety for public, non-generic Kotlin `value class` (and `inline class`) wrappers whose single non-nullable `val` property would otherwise be erased by Kotlin/Native Objective-C export (`KotlinValueClasses.swift` + on-demand `KotlinSwiftValueClassBridge.kt`):
+
+- **Type-safe Swift wrapper `struct`s:** Emits `public struct EventID: RawRepresentable, Hashable, Sendable, CustomStringConvertible` with `rawValue`, `init(rawValue:)`, `init(_:)`, an alias for the Kotlin underlying property name (`var value: Int { rawValue }`), `description`, and forwarded public body `val` properties & methods (including `@SwiftName` renames and default arguments).
+- **Zero-overhead direct bridging + on-demand boxing bridge:** Non-null direct properties/parameters wrap and unwrap inline (`EventID(rawValue: Int(__id))`, `Int64(id.rawValue)`). Nullable properties (`MoneyEGP?`), collections (`List<SeatCode>`, `Set<EventID>`, `Map<SeatCode, MoneyEGP>`), and generic contexts (`LoadingState<SeatCode>`, `KotlinFlow<EventID>`) bridge through `KotlinSwiftValueClassBridge` (emitted into `generated.sources` only when at least one value class is bridged, and deleted when unused).
+- **Full interop integration:** Refines properties, functions, `convenience init(...)` (including default expressions like `EventID(101L)`), `data class` `copy(...)`, sealed enum cases, `enum class` members, top-level functions/properties, Flows, runtime cast helpers (`_kotlinSwiftCast`/`_kotlinSwiftOptionalCast`/`_kotlinSwiftToKotlin`), `@Identifiable` (`public typealias ID = EventID`), and `@Immutable` (skips duplicate `@unchecked Sendable` since generated value class structs already conform to `Sendable`).
+
+### KDoc -> Swift DocC (`///`) Preservation (`kdoc`)
+Captures KDoc (`/** ... */`) comments from scanned Kotlin sources and emits formatted Swift DocC (`///`) documentation comments across all generated Swift declarations so Xcode Quick Help and autocomplete preserve Kotlin docs (`KotlinModules.swiftdoc` is bundled automatically by `apply-to-framework.sh`):
+
+- **Covered declarations:** Sealed enums and cases, bridged Kotlin `enum class`es and entries, `value class` structs and underlying/body members, refined properties and functions (including `@property` / `@param` tag fallback from enclosing classes), `convenience init(...)` and `data class` `copy(...)`, Flows (including inherited Flow properties from base classes like `BaseViewModel`), and top-level functions/properties.
+- **DocC translation:** Converts KDoc inline links (`[Symbol]` -> `` `Symbol` ``, `[label][Symbol]` -> ``label (`Symbol`)``) while keeping Markdown links (`[text](url)`), inline backticks, and fenced code blocks untouched; translates `@param`, `@return`/`@returns`, `@throws`/`@exception`, `@see`, `@deprecated`, and `@since` into Swift DocC callouts (`- Parameter:` / `- Parameters:`, `- Returns:`, `- Throws:`, `- SeeAlso:`, `- Note:`).
+
+## Configuration
+
+Register in `project.yaml`:
+
+```yaml
+modules:
+  - plugins/kotlin-swift-support
+
+plugins:
+  - ./plugins/kotlin-swift-support
+```
+
+Enable in `iosApp/module.yaml`:
+
+```yaml
+plugins:
+  kotlin-swift-support:
+    enabled: true
+    platformBitSize: 64   # 64 (default) or 32
+    sourceModules:
+      - ../presentation
+      - ../models
+      - .
+    outputDir: ../build/kotlin-swift-support/swift
+    kotlinFrameworkName: KotlinModules
+    apiNotesPath: ../build/kotlin-swift-support/KotlinModules.apinotes
+    sealedEnums:
+      enabled: true
+      hideKotlinTypes: true
+      exclude: []
+    enums:
+      enabled: true
+      hideKotlinTypes: true
+      exclude: []
+    flows:
+      enabled: true
+    primitives:
+      enabled: true
+      exclude: []
+    identifiable:
+      enabled: true
+      annotationName: Identifiable
+      exclude: []
+    defaultsAndCopy:
+      defaultArguments: true
+      dataClassCopy: true
+      exclude: []
+    foundation:
+      enabled: true
+      bridgeByteArray: true
+      exclude: []
+    immutable:
+      enabled: true
+      annotationName: Immutable
+      assumeImmutable: []   # external types to trust (type arguments still checked)
+      exclude: []
+    cleanNaming:
+      enabled: true
+      bridgeTopLevel: true
+      stripDoPrefix: true
+      annotationName: SwiftName
+      exclude: []
+    valueClasses:
+      enabled: true
+      exclude: []
+    kdoc:
+      enabled: true
+```
+
+## Framework Injection (Read-Only Swift Overlay)
+Generated Swift sources live under `build/kotlin-swift-support/swift` (outside `iosApp/src/`, so they never appear as editable files in Xcode). During Xcode builds, the `Apply Kotlin Swift Support` phase invokes `plugins/kotlin-swift-support/scripts/apply-to-framework.sh`, which:
+1. Installs `KotlinModules.apinotes` into `KotlinModules.framework/Headers/`.
+2. Compiles the generated Swift files into `KotlinModules.framework/Modules/KotlinModules.swiftmodule/` (`-module-name KotlinModules -import-underlying-module`) with SHA-256 caching.
+3. Injects `KotlinSwiftSupport.o` into the static archive `KotlinModules.framework/KotlinModules`.
+
+All generated types (`Sealed`, direct-name sealed enums, `KotlinFlow`, `KotlinSharedFlow`, `KotlinStateFlow`, and refined properties/methods) are imported directly through `import KotlinModules` as a read-only framework binary.
+
+## Usage
+
+Generation runs automatically during `./kotlin build` and Xcode's `Build Kotlin` phase (`./kotlin tool xcode-integration`). You can also invoke it directly:
+
+```sh
+./kotlin do generateSwiftSupport
+./kotlin test -m kotlin-swift-support
+```
+
+## Property names that collide with `NSObject`
+
+Verified against the Kotlin 2.5.0 Objective-C header and Swift importer:
+
+| Kotlin property | How Swift reads it (generated code follows this) |
+|---|---|
+| `description`, `class` | renamed: `description_`, `class_` |
+| `zone`, `retainCount`, `isProxy` | imported as methods: `zone()` |
+| `hash`, `superclass`, `debugDescription`, ... | unchanged |
+| `self`, `retain`, `release`, `autorelease`, `init`, `copy`, `mutableCopy`, `dealloc` | unreachable (NSObject's member wins; `dealloc` breaks the module): generation fails with a message asking to rename the property |
+

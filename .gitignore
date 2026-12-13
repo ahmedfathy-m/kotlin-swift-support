@@ -1,0 +1,13 @@
+/build/
+.idea/
+.DS_Store
+**/.DS_Store
+**/module.xcodeproj/*
+!**/module.xcodeproj/project.pbxproj
+!**/module.xcodeproj/xcshareddata/
+!**/module.xcodeproj/project.xcworkspace/
+**/xcshareddata/WorkspaceSettings.xcsettings
+**/xcshareddata/xcschemes/*.xcscheme
+!**/xcshareddata/xcschemes/Showcase.xcscheme
+xcuserdata
+**/.swiftpm/

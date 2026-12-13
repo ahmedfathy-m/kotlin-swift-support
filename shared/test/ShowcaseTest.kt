@@ -1,0 +1,67 @@
+package com.fathy.showcase
+
+import com.fathy.showcase.defaults.BookingDraft
+import com.fathy.showcase.enums.OrderStatus
+import com.fathy.showcase.enums.Priority
+import com.fathy.showcase.flows.CounterStream
+import com.fathy.showcase.foundation.EventPass
+import com.fathy.showcase.immutable.ConcurrencyPayload
+import com.fathy.showcase.naming.RawPricingEngine
+import com.fathy.showcase.naming.formatCurrencyAmount
+import com.fathy.showcase.naming.formatGreeting
+import com.fathy.showcase.primitives.MetricsSnapshot
+import com.fathy.showcase.sealed.LoadingState
+import com.fathy.showcase.sealed.NetworkError
+import com.fathy.showcase.sealed.SealedDemoHelper
+import com.fathy.showcase.valueclasses.MoneyEGP
+import com.fathy.showcase.valueclasses.SeatCode
+import com.fathy.showcase.valueclasses.TicketReservation
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+
+class ShowcaseTest {
+
+    @Test
+    fun `sealed, enum, primitives, defaults, foundation, naming, value classes, and flows behave consistently`() = runTest {
+        val sealedHelper = SealedDemoHelper()
+        assertEquals("Loaded: Ready", sealedHelper.describe(sealedHelper.makeLoaded("Ready")))
+        assertEquals("HTTP 503: Maintenance", sealedHelper.errorMessage(NetworkError.ServerError(503L, "Maintenance")))
+
+        assertEquals(Priority.HIGH, Priority.MEDIUM.escalate())
+        assertTrue(OrderStatus.COMPLETED.isTerminal)
+        assertFalse(OrderStatus.IN_PROGRESS.isTerminal)
+
+        val metrics = MetricsSnapshot()
+        assertEquals(96L, metrics.totalSamples(bonus = 10L))
+
+        val draft = BookingDraft()
+        assertEquals(200L, draft.totalUSD())
+        assertEquals(160L, draft.totalUSD(discountPercent = 20L))
+
+        val pass = EventPass()
+        assertEquals(pass.qrText.length.toLong(), pass.measurePayload(pass.qrData()))
+        assertEquals(pass.startsAt + 30.minutes, pass.postponed(30.minutes).startsAt)
+
+        assertEquals("Welcome, Swift!", formatGreeting("Swift", enthusiastic = true))
+        assertEquals("EGP 450", formatCurrencyAmount(450L))
+        val calc = RawPricingEngine(discountActive = true)
+        assertEquals(102L, calc.calculateQuote(subtotal = 100L))
+
+        val reservation = TicketReservation(discount = MoneyEGP(100L))
+        assertEquals(MoneyEGP(350L), reservation.netTotal)
+        assertTrue(SeatCode("A-1").isFrontRow())
+
+        val payload = ConcurrencyPayload(reservation = reservation, activeSeat = LoadingState.Loaded(SeatCode("A-1")))
+        assertEquals(LoadingState.Loaded(SeatCode("A-1")), payload.activeSeat)
+
+        val stream = CounterStream()
+        stream.increment(3L)
+        assertEquals(3L, stream.state.value.count)
+        assertEquals(listOf(3L, 2L, 1L, 0L), stream.countdown(3L).toList())
+    }
+}

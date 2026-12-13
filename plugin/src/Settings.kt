@@ -1,0 +1,285 @@
+package com.fathy.kotlinswiftsupport
+
+import org.jetbrains.amper.plugins.Configurable
+
+/**
+ * Target Apple platform pointer bit size, controlling how Kotlin `Int`/`Long` (and `UInt`/`ULong`)
+ * map to Swift's pointer-sized `Int`/`UInt` vs fixed-width `Int32`/`Int64` (`UInt32`/`UInt64`).
+ */
+enum class PlatformBitSize(val bits: Int) {
+    BITS_32(32),
+    BITS_64(64);
+
+    companion object {
+        fun fromBits(bits: Int): PlatformBitSize = when (bits) {
+            32 -> BITS_32
+            64 -> BITS_64
+            else -> error("Unsupported platformBitSize: $bits. Expected 32 or 64.")
+        }
+    }
+}
+
+@Configurable
+interface Settings {
+    /**
+     * Module directories (relative to the consumer module root) whose `src` trees are scanned
+     * for public Kotlin declarations. Defaults to the consumer module itself when empty.
+     */
+    val sourceModules: List<String> get() = emptyList()
+
+    /**
+     * Output directory (relative to the consumer module root) for generated Swift files compiled
+     * into the Kotlin framework (kept outside `src/` so the iOS project treats them as read-only).
+     */
+    val outputDir: String get() = "../build/kotlin-swift-support/swift"
+
+    /** Swift module name imported/extended by generated Swift files. */
+    val kotlinFrameworkName: String get() = "KotlinModules"
+
+    /**
+     * Output path (relative to the consumer module root) for the generated Clang `.apinotes` file.
+     * Kept outside `src/` so Xcode's synchronized `src` group does not bundle it as an app resource.
+     */
+    val apiNotesPath: String get() = "../build/kotlin-swift-support/KotlinModules.apinotes"
+
+    /**
+     * Objective-C prefix emitted by Kotlin/Native in the framework header (e.g. `IosApp` for `iosApp`).
+     * Defaults to the capitalized consumer module directory name when left empty.
+     */
+    val objcPrefix: String get() = ""
+
+    /**
+     * Target platform bit size (`64` for 64-bit iOS/macOS, `32` for 32-bit Apple targets).
+     *
+     * Controls integer mapping between Kotlin and Swift:
+     * - `64` (default): Kotlin `Int` -> Swift `Int32`, Kotlin `Long` -> Swift `Int`
+     *   (and `UInt` -> `UInt32`, `ULong` -> `UInt`).
+     * - `32`: Kotlin `Int` -> Swift `Int`, Kotlin `Long` -> Swift `Int64`
+     *   (and `UInt` -> `UInt`, `ULong` -> `UInt64`).
+     */
+    val platformBitSize: Int get() = 64
+
+    /**
+     * When true (default, used by `iosApp`), runs full Swift interop generation (Swift overlay,
+     * Clang API Notes, Kotlin Flow bridge, and `@Identifiable` validation/conformance).
+     *
+     * When false (validation-only mode, used by KMP/Android modules), skips Swift file and API
+     * Notes generation and only runs compile-time `@Identifiable` validation and Kotlin checks.
+     */
+    val generateSwift: Boolean get() = true
+
+    /** Configuration for generating Swift enums from Kotlin sealed classes and sealed interfaces. */
+    val sealedEnums: SealedEnumsSettings
+
+    /** Configuration for generating native Swift enums from Kotlin `enum class`es. */
+    val enums: EnumsSettings
+
+    /** Configuration for adapting Kotlin Flows to Swift `AsyncSequence`s (`KotlinFlow`, `KotlinStateFlow`, `KotlinSharedFlow`). */
+    val flows: FlowsSettings
+
+    /** Configuration for refining Kotlin primitives (bit-size integer mapping and nullable/boxed primitive unboxing). */
+    val primitives: PrimitivesSettings
+
+    /** Configuration for bridging `@Identifiable`-annotated Kotlin types to Swift's `Identifiable` protocol. */
+    val identifiable: IdentifiableSettings
+
+    /**
+     * Configuration for validating `@Immutable`-annotated Kotlin types (deeply immutable) and conforming
+     * them, plus every type they reference, to Swift `Sendable`.
+     */
+    val immutable: ImmutableSettings
+
+    /** Configuration for Kotlin default arguments (constructors & functions) and data class `copy(...)`. */
+    val defaultsAndCopy: DefaultsAndCopySettings
+
+    /** Configuration for bridging Kotlin date, time, UUID, and binary types to Swift Foundation types. */
+    val foundation: FoundationSettings
+
+    /** Configuration for `@SwiftName`, `do*` method prefix cleanup, and top-level function/property bridging. */
+    val cleanNaming: CleanNamingSettings
+
+    /** Configuration for bridging Kotlin `value class`es to type-safe Swift `struct` wrappers. */
+    val valueClasses: ValueClassesSettings
+
+    /** Configuration for preserving Kotlin KDoc (`/** ... */`) comments as Swift DocC (`///`) comments. */
+    val kdoc: KDocSettings
+}
+
+@Configurable
+interface SealedEnumsSettings {
+    val enabled: Boolean get() = true
+
+    /**
+     * When true, hides the original Kotlin sealed types and their subtypes via Clang API Notes
+     * (`SwiftPrivate: true`, `__`-prefixed) and exposes the generated Swift enums directly under
+     * the original Kotlin names (refining properties and functions that use them).
+     */
+    val hideKotlinTypes: Boolean get() = true
+
+    /**
+     * Suffix appended to generated Swift enum names.
+     * Defaults to `""` when [hideKotlinTypes] is true (using original names like `LoadingState`),
+     * or `"Enum"` when [hideKotlinTypes] is false.
+     */
+    val enumSuffix: String get() = ""
+
+    /** Simple names or fully-qualified names of sealed types to exclude from generation. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface EnumsSettings {
+    val enabled: Boolean get() = true
+
+    /**
+     * When true, hides the original Kotlin `enum class`es via Clang API Notes
+     * (`SwiftPrivate: true`, `__`-prefixed) and exposes native Swift `enum`s directly under
+     * the original Kotlin names (refining properties, functions, sealed cases, and Flows
+     * that reference them).
+     */
+    val hideKotlinTypes: Boolean get() = true
+
+    /**
+     * Suffix appended to generated Swift enum names.
+     * Defaults to `""` when [hideKotlinTypes] is true (using original names like `TicketStatus`),
+     * or `"Enum"` when [hideKotlinTypes] is false.
+     */
+    val enumSuffix: String get() = ""
+
+    /** Simple names or fully-qualified names of enum classes to exclude from generation. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface FlowsSettings {
+    val enabled: Boolean get() = true
+
+    /** Simple names or fully-qualified names of classes/interfaces to exclude from Flow replacement. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface PrimitivesSettings {
+    val enabled: Boolean get() = true
+
+    /** Simple names or fully-qualified names of classes/interfaces to exclude from primitive member refinement. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface IdentifiableSettings {
+    val enabled: Boolean get() = true
+
+    /**
+     * Simple name or fully-qualified name of the Kotlin annotation marking types for Swift
+     * `Identifiable` conformance.
+     */
+    val annotationName: String get() = "Identifiable"
+
+    /** Simple names or fully-qualified names of types to exclude from Identifiable bridging. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface ImmutableSettings {
+    val enabled: Boolean get() = true
+
+    /**
+     * Simple name or fully-qualified name of the Kotlin annotation marking types as deeply immutable
+     * (default: Compose's `androidx.compose.runtime.Immutable`, matched by simple name).
+     */
+    val annotationName: String get() = "Immutable"
+
+    /**
+     * Simple or fully-qualified names of types outside the scanned sources to trust as immutable
+     * (their type arguments are still checked), e.g. a value type from a third-party library.
+     */
+    val assumeImmutable: List<String> get() = emptyList()
+
+    /** Simple names or fully-qualified names of annotated types to skip entirely (no validation, no `Sendable`). */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface DefaultsAndCopySettings {
+    /**
+     * Generates Swift convenience `init(...)` overloads and function wrappers preserving Kotlin
+     * default parameter values (along with refined Swift types).
+     */
+    val defaultArguments: Boolean get() = true
+
+    /**
+     * Hides Objective-C `doCopy(...)` on public Kotlin `data class`es and generates idiomatic
+     * Swift `copy(...)` methods with optional parameters.
+     */
+    val dataClassCopy: Boolean get() = true
+
+    /** Simple names or fully-qualified names of classes/interfaces to exclude. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface FoundationSettings {
+    /**
+     * Bridges Kotlin date/time/UUID/binary types (`Instant`, `Duration`, `Uuid`, `ByteArray`, and
+     * `kotlinx.datetime` `LocalDate`/`LocalTime`/`LocalDateTime`/`TimeZone`) to native Swift
+     * `Foundation` types (`Date`, `TimeInterval`, `UUID`, `Data`, `DateComponents`, `TimeZone`).
+     */
+    val enabled: Boolean get() = true
+
+    /**
+     * Bridges `kotlin.ByteArray` to Swift `Foundation.Data` when [enabled] is true.
+     * Set to `false` to keep `KotlinByteArray`.
+     */
+    val bridgeByteArray: Boolean get() = true
+
+    /** Simple names or fully-qualified names of classes/interfaces to exclude from Foundation type refinement. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface CleanNamingSettings {
+    val enabled: Boolean get() = true
+
+    /**
+     * Bridges public top-level functions and explicitly typed top-level properties to Swift
+     * module-level declarations in `KotlinTopLevel.swift` and hides fully-bridged `*Kt` facades.
+     */
+    val bridgeTopLevel: Boolean get() = true
+
+    /**
+     * Strips Kotlin/Native's Objective-C ARC `do` prefix on methods (`doInit*`, `doCopy*`,
+     * `doNew*`, `doAlloc*`, `doMutableCopy*`) and exposes the original Kotlin name in Swift.
+     */
+    val stripDoPrefix: Boolean get() = true
+
+    /** Simple name or fully-qualified name of the Kotlin annotation providing custom Swift names. */
+    val annotationName: String get() = "SwiftName"
+
+    /** Simple names, relative qualified names, or fully-qualified names of types or top-level files/members to exclude. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface ValueClassesSettings {
+    /**
+     * Generates type-safe Swift `RawRepresentable, Hashable, Sendable` wrapper `struct`s for
+     * public Kotlin `value class`es (`KotlinValueClasses.swift` + on-demand `KotlinSwiftValueClassBridge.kt`)
+     * and refines all properties, functions, constructors, `copy(...)`, sealed cases, enum members,
+     * collections, Flows, and `@Identifiable` conformances referencing them.
+     */
+    val enabled: Boolean get() = true
+
+    /** Simple names, relative qualified names, or fully-qualified names of `value class`es to exclude. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface KDocSettings {
+    /**
+     * Captures KDoc (`/** ... */`) comments from scanned Kotlin sources and emits formatted Swift
+     * DocC (`///`) comments on generated enums, cases, value class structs, refined properties and
+     * functions, convenience `init(...)` / `copy(...)`, Flows, and top-level declarations.
+     */
+    val enabled: Boolean get() = true
+}
