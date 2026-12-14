@@ -17,17 +17,12 @@
 - **`kotlin.Result<T>`, `Either<E, T>` & typed `throws` (`resultsAndThrows`):** Bridges non-`suspend` functions/properties returning `kotlin.Result<T>` to Swift `Result<T, any Error>`, configured `Either<E, T>` types (custom sealed hierarchies auto-detected, Arrow fallback) to Swift 6 typed `throws(E)`, and `@Throws(Single::class)` functions to typed `throws(Single)` via an on-demand Kotlin bridge (`KotlinSwiftResultBridge.kt`) and `KotlinResultsAndThrows.swift`; `suspend` functions return `Result<T, E>` (or `throws(KotlinSuspendError<E>)`), `KotlinThrowable` and `Either` failure types conform to Swift `Error`, and bridged declarations are excluded from every other generator.
 - **`@Observable` classes → same-named `@MainActor @Observable` Swift classes (`observables`):** Classic multi-`StateFlow` ViewModels (or any annotated class) get a generated Swift class with the Kotlin name (the Kotlin class becomes `__Name`, reachable via `kotlinObject`), tracking every public `StateFlow` (including inherited ones) as a SwiftUI-observable property seeded synchronously from `.value`, binding `MutableStateFlow`s two-way, passing `SharedFlow`/`Flow`s through, forwarding plain properties, functions, `suspend` functions, and `Result`/`Either`/`@Throws` functions, and calling `AutoCloseable.close()` on `deinit` (`KotlinObservables.swift`).
 - **Combine `AnyPublisher` bridge (`combine`, opt-in):** `asPublisher()` on `KotlinFlow`, `KotlinSharedFlow`, and `KotlinStateFlow` returning `AnyPublisher<Element, Never>` (`KotlinCombine.swift`), backed directly by the demand-driven Kotlin subscription: collection starts on first demand, exactly one Kotlin element is requested per unit of Combine demand, Flow completion maps to `.finished`, and cancelling the `AnyCancellable` (or operators like `prefix(_:)`) cancels the Kotlin collector. Disabled by default; enable with `combine.enabled: true`.
+- **`@SwiftStruct` data classes → same-named Swift `struct`s (`swiftStructs`):** Public, non-generic Kotlin `data class`es annotated `@SwiftStruct` get pure Swift value-type mirrors (`KotlinSwiftStructs.swift`: `Hashable`, `Sendable`, `Codable` only with `@SwiftStruct(codable = true)`, `Identifiable` when also `@Identifiable`) with a memberwise `init` preserving Kotlin defaults and bidirectional conversion (`init(_ kotlinValue:)` / `kotlinValue`). The Kotlin class is hidden as `__Name` and every bridged API (properties, functions, `suspend`, Flows, sealed cases, collections, nested structs) takes and returns the struct. Field types are validated to be Swift value types (primitives, `String`, Foundation-bridged types, bridged enums and value classes, other `@SwiftStruct`s, and collections of these); for `Codable` structs, nested structs must be `Codable` too and referenced enums (encoded by entry name) and value classes (raw value) get `Codable` conformances.
 - **Read-only Swift overlay:** Compiled directly into `KotlinModules.framework` (`Modules/KotlinModules.swiftmodule/` + `KotlinSwiftSupport.o`), never exposed as editable Swift files inside `iosApp/src/`.
 
 ---
 
 ## Upcoming Features
-
-### TCA / WidgetKit / Live Activities / Value-Type SwiftUI
-
-#### 2.5 Kotlin `data class` → Swift `struct` Value-Type Projection (`@SwiftStruct` + `Codable`)
-- **Problem:** Objective-C classes (`NSObject`) are reference types and do not conform to `Codable` (required by `@SceneStorage`, WidgetKit timelines, App Intents, and TCA state).
-- **Proposed design:** Support a `@SwiftStruct` annotation that generates pure Swift `struct` mirrors (`Equatable`, `Hashable`, `Sendable`, `Identifiable`, optional `Codable`) with bidirectional Kotlin ↔ Swift conversion.
 
 ### Shared Multi-Module SDKs & Large Teams
 

@@ -18,6 +18,9 @@ import com.fathy.showcase.results.Either
 import com.fathy.showcase.results.PaymentDeclinedException
 import com.fathy.showcase.results.parseCurrencyCode
 import com.fathy.showcase.sealed.LoadingState
+import com.fathy.showcase.structs.ArticleDraft
+import com.fathy.showcase.structs.DraftAuthor
+import com.fathy.showcase.structs.DraftEditor
 import com.fathy.showcase.sealed.NetworkError
 import com.fathy.showcase.sealed.SealedDemoHelper
 import com.fathy.showcase.suspendfn.DemoArticleRepository
@@ -171,5 +174,22 @@ class ShowcaseTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun `draft editor stores data class drafts by id`() {
+        val editor = DraftEditor()
+        assertEquals(2, editor.drafts.value.size)
+        val draft = ArticleDraft(id = EventID(3L), title = "New", body = "one two  three", author = DraftAuthor("Linus"))
+        assertEquals(3, editor.wordCount(draft))
+
+        val stored = editor.save(draft)
+        assertEquals(draft.updatedAt + 1.minutes, stored.updatedAt)
+        assertEquals(3, editor.drafts.value.size)
+
+        editor.save(stored.copy(title = "Renamed"))
+        assertEquals(3, editor.drafts.value.size)
+        assertEquals("Renamed", editor.drafts.value.last().title)
+        assertEquals(2, editor.saveCount)
     }
 }

@@ -162,6 +162,52 @@ TextField("Search", text: $viewModel.query)
 - **Lifecycle:** `deinit` cancels the collectors and calls `close()` when the class implements `AutoCloseable` (`close()` is not forwarded). A public primary constructor becomes a `convenience init`.
 - **Validation (both `generateSwift` modes):** The annotated type must be a public, non-generic, non-abstract class (not an interface, object, enum, sealed, or value class). Requires `flows.enabled`.
 
+### `@SwiftStruct` Data Classes -> Swift Value-Type `struct`s (`swiftStructs`)
+Kotlin/Native exports every class as an Objective-C reference type (`NSObject`), so models can't be used where Swift needs values: TCA state, `@SceneStorage`, WidgetKit timelines, App Intents, `Codable` persistence. Annotate a `data class` with `@SwiftStruct` (name configurable via `annotationName`; declare `annotation class SwiftStruct(val codable: Boolean = false)` in your shared module) and `KotlinSwiftStructs.swift` mirrors it:
+
+```kotlin
+@SwiftStruct(codable = true)
+@Identifiable
+data class ArticleDraft(
+    val id: EventID,                       // value class
+    val title: String,
+    val priority: Priority = Priority.MEDIUM,
+    val tags: List<String> = emptyList(),
+    val author: DraftAuthor,               // another @SwiftStruct
+    val updatedAt: Instant,
+)
+
+class DraftEditor {
+    val drafts: StateFlow<List<ArticleDraft>>
+    fun save(draft: ArticleDraft): ArticleDraft
+}
+```
+
+```swift
+public struct ArticleDraft: KotlinBridgedStruct, Hashable, Sendable, Codable, Identifiable {
+    public var id: EventID
+    public var title: String
+    public var priority: Priority
+    public var tags: [String]
+    public var author: DraftAuthor
+    public var updatedAt: Date
+    public init(id: EventID, title: String, priority: Priority = .medium, tags: [String] = [], author: DraftAuthor, updatedAt: Date)
+    public init(_ kotlinValue: __ArticleDraft)   // Kotlin -> Swift copy
+    public var kotlinValue: __ArticleDraft       // Swift -> new Kotlin instance
+}
+
+// Every bridged API speaks the struct:
+editor.drafts                       // KotlinStateFlow<[ArticleDraft]>
+let stored = editor.save(draft: d)  // ArticleDraft in, ArticleDraft out
+```
+
+- **Same name, always:** The struct takes the Kotlin class's name (or its `@SwiftName`); the Kotlin class is hidden as `__Name` via API Notes and gets no refined members, `init`, or `copy` of its own (the struct replaces them).
+- **Fields:** One `public var` per primary-constructor property, with a memberwise `init` preserving translatable Kotlin defaults. Allowed field types are Swift value types that are `Hashable`, `Sendable`, and `Codable`: primitives, `String`, Foundation-bridged types, bridged Kotlin enums and `value class`es, other `@SwiftStruct` types, and `List` / `Set` / `Map` / nullables of these. Anything else (plain classes, interfaces, sealed types, `Char`, direct self-recursion outside a collection) fails the build with the offending field.
+- **Conversion:** Values are copied at the boundary (`StateFlow`, properties, function parameters and returns, `suspend` functions, sealed associated values, nested structs, collections). Mutating a struct never changes Kotlin state until you pass it back.
+- **Conformances:** `Hashable` (and `Equatable`) and `Sendable` always; `Identifiable` when the class is also `@Identifiable` and has an `id` property.
+- **`Codable` is opt-in per type:** `@SwiftStruct` / `@SwiftStruct(codable = false)` → no `Codable`; `@SwiftStruct(codable = true)` (or `@SwiftStruct(true)`) → `Codable`. The argument must be a `true` / `false` literal (the plugin reads source and can't resolve constants). Structs nested in a `Codable` struct must be `codable = true` too, and the bridged Kotlin enums (encoded by entry `name`, matching kotlinx.serialization) and value classes (encoded as their raw value) its fields use get `Codable` conformances.
+- **Validation:** The annotated type must be a public, non-generic `data class` with a public primary constructor whose parameters are all public properties (checked in both `generateSwift` modes); field types are checked when generating Swift.
+
 ### Kotlin Flows -> Combine `AnyPublisher` (`combine`, opt-in)
 For UIKit, Combine, and `ObservableObject` codebases built on `AnyPublisher` / `Set<AnyCancellable>` pipelines. **Disabled by default**; enable it in the plugin declaration (requires `flows`):
 
@@ -271,6 +317,10 @@ plugins:
       exclude: []
     combine:
       enabled: false                 # opt-in: asPublisher() on Kotlin Flows
+    swiftStructs:
+      enabled: true
+      annotationName: SwiftStruct    # simple or fully-qualified; Codable is per type: @SwiftStruct(codable = true)
+      exclude: []
 ```
 
 ## Framework Injection (Read-Only Swift Overlay)

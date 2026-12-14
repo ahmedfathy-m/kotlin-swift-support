@@ -72,6 +72,8 @@ internal data class ScannedTypeDecl(
     val primaryConstructorVisibility: Visibility = Visibility.PUBLIC,
     val primaryConstructorHasVararg: Boolean = false,
     val hasSecondaryConstructors: Boolean = false,
+    /** Raw argument tokens of each annotation written with parentheses (name as written → tokens joined by spaces). */
+    val annotationArguments: Map<String, String> = emptyMap(),
 ) {
     val relativeQualifiedName: String
         get() = (enclosingNames + simpleName).joinToString(".")
@@ -119,6 +121,13 @@ internal fun ScannedTypeDecl.hasAnnotation(annotationName: String): Boolean {
         }
     }
 }
+
+/**
+ * Raw arguments of [annotationName] on this declaration (see [hasAnnotation] for name matching), e.g.
+ * `codable = true` for `@SwiftStruct(codable = true)`; `null` when absent or written without parentheses.
+ */
+internal fun ScannedTypeDecl.annotationArgumentsOf(annotationName: String): String? =
+    annotationArguments.entries.firstOrNull { (raw, _) -> copy(annotations = listOf(raw)).hasAnnotation(annotationName) }?.value
 
 /**
  * Resolves a type name as written inside [owner]'s file (simple, nested, imported or fully-qualified)
@@ -288,6 +297,7 @@ internal class KotlinDeclarationScanner(
         enclosingAreNonGenericClasses: List<Boolean>,
     ) {
         val declLine = if (startLine > 0) startLine else current().line
+        val annotationArguments = lastAnnotationArguments
         advance() // class / interface / object
         val isCompanion = "companion" in modifiers
         val name = if (current().kind == TokenKind.IDENTIFIER) {
@@ -423,6 +433,7 @@ internal class KotlinDeclarationScanner(
             primaryConstructorParams = ctor?.params,
             primaryConstructorVisibility = ctor?.visibility ?: Visibility.PUBLIC,
             primaryConstructorHasVararg = ctor?.hasVararg ?: false,
+            annotationArguments = annotationArguments,
             hasSecondaryConstructors = hasSecondaryConstructors,
         )
     }
@@ -715,17 +726,24 @@ internal class KotlinDeclarationScanner(
         val startLine: Int,
     )
 
+    /** Annotation arguments of the most recent [readAnnotationsAndModifiers] header. */
+    private var lastAnnotationArguments: Map<String, String> = emptyMap()
+    private var currentAnnotationArguments: String? = null
+
     private fun readAnnotationsAndModifiers(): HeaderResult {
+        val annotationArguments = mutableMapOf<String, String>()
         val annotations = mutableListOf<String>()
         val modifiers = mutableSetOf<String>()
         var startLine = -1
         while (!isAtEnd()) {
             if (current().kind == TokenKind.AT) {
                 val annLine = current().line
+                currentAnnotationArguments = null
                 val name = readAnnotationName()
                 if (name != null) {
                     if (startLine == -1) startLine = annLine
                     annotations += name
+                    currentAnnotationArguments?.let { annotationArguments[name] = it }
                 }
             } else if (current().kind == TokenKind.IDENTIFIER && current().text in ALL_MODIFIERS) {
                 if (current().text == "fun" && peek(1).text != "interface") break
@@ -736,6 +754,7 @@ internal class KotlinDeclarationScanner(
                 break
             }
         }
+        lastAnnotationArguments = annotationArguments
         return HeaderResult(annotations, modifiers, startLine)
     }
 
@@ -763,7 +782,12 @@ internal class KotlinDeclarationScanner(
             }
         }
         if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
-        if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+        if (current().kind == TokenKind.LPAREN) {
+            val start = idx
+            skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
+            currentAnnotationArguments = tokens.subList(start + 1, (idx - 1).coerceAtLeast(start + 1))
+                .joinToString(" ") { it.text }
+        }
         if (useSiteTarget == "file") return null
         return parts.joinToString(".").ifEmpty { null }
     }

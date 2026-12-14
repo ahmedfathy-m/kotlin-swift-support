@@ -115,6 +115,9 @@ interface Settings {
 
     /** Opt-in Combine `AnyPublisher` bridge for Kotlin Flows (disabled by default). */
     val combine: CombineSettings
+
+    /** Configuration for mirroring annotated Kotlin `data class`es as Swift value-type `struct`s. */
+    val swiftStructs: SwiftStructsSettings
 }
 
 @Configurable
@@ -364,4 +367,21 @@ interface CombineSettings {
      * for UIKit / Combine codebases. Disabled by default; requires `flows`.
      */
     val enabled: Boolean get() = false
+}
+
+@Configurable
+interface SwiftStructsSettings {
+    /**
+     * Mirrors every Kotlin `data class` annotated with [annotationName] as a same-named Swift `struct`
+     * (`Hashable`, `Sendable`; `Codable` per type with `@SwiftStruct(codable = true)`, and `Identifiable`
+     * when also `@Identifiable`).
+     * The Kotlin class is renamed `__Name`; every bridged API converts to / from the struct.
+     */
+    val enabled: Boolean get() = true
+
+    /** Simple or fully-qualified name of the marker annotation. */
+    val annotationName: String get() = "SwiftStruct"
+
+    /** Simple names, relative qualified names, or fully-qualified names of annotated types to skip. */
+    val exclude: List<String> get() = emptyList()
 }

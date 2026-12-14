@@ -9,7 +9,10 @@ import com.fathy.kotlinswiftsupport.model.KDocIndex
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
 import com.fathy.kotlinswiftsupport.model.FlowOwner
 import com.fathy.kotlinswiftsupport.model.KotlinEnumDecl
+import com.fathy.kotlinswiftsupport.model.BridgedKotlinTypeMap
 import com.fathy.kotlinswiftsupport.model.ObservableScanResult
+import com.fathy.kotlinswiftsupport.model.SwiftStructScanResult
+import com.fathy.kotlinswiftsupport.model.SwiftStructValidationException
 import com.fathy.kotlinswiftsupport.model.ObservableValidationException
 import com.fathy.kotlinswiftsupport.model.SealedHierarchy
 import com.fathy.kotlinswiftsupport.model.SealedMemberOwner
@@ -24,6 +27,7 @@ import com.fathy.kotlinswiftsupport.parser.ImmutableValidator
 import com.fathy.kotlinswiftsupport.parser.KDocParser
 import com.fathy.kotlinswiftsupport.parser.KotlinEnumParser
 import com.fathy.kotlinswiftsupport.parser.ObservableParser
+import com.fathy.kotlinswiftsupport.parser.SwiftStructParser
 import com.fathy.kotlinswiftsupport.parser.ResultThrowsParser
 import com.fathy.kotlinswiftsupport.parser.ScannedSource
 import com.fathy.kotlinswiftsupport.parser.SealedMemberParser
@@ -42,6 +46,7 @@ import com.fathy.kotlinswiftsupport.swift.KotlinEnumGenerator
 import com.fathy.kotlinswiftsupport.swift.CombineGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
 import com.fathy.kotlinswiftsupport.swift.ObservableGenerator
+import com.fathy.kotlinswiftsupport.swift.SwiftStructGenerator
 import com.fathy.kotlinswiftsupport.swift.ObservableResultThrowsContext
 import com.fathy.kotlinswiftsupport.swift.ObservableSuspendContext
 import com.fathy.kotlinswiftsupport.swift.ResultThrowsClaims
@@ -90,6 +95,7 @@ class SwiftSupportPipeline(
     private val suspendParser = SuspendFunctionParser()
     private val resultThrowsParser = ResultThrowsParser()
     private val observableParser = ObservableParser()
+    private val swiftStructParser = SwiftStructParser()
 
     fun run(
         moduleRootDir: Path,
@@ -184,7 +190,7 @@ class SwiftSupportPipeline(
             foundationConfig = foundationConfig,
             foundationExcludes = foundationExcludes,
         )
-        val hiddenKotlinEnumMap = kotlinEnumGenerator.buildHiddenKotlinEnumMap(filteredEnums, customTypeNames)
+        val kotlinEnumOnlyMap = kotlinEnumGenerator.buildHiddenKotlinEnumMap(filteredEnums, customTypeNames)
 
         val filteredValueClasses = if (settings.valueClasses.enabled && settings.generateSwift) {
             val excludes = settings.valueClasses.exclude.toSet()
@@ -205,6 +211,53 @@ class SwiftSupportPipeline(
         val valueClassMap = valueClassGenerator.buildValueClassMap(filteredValueClasses, customTypeNames)
         val valueClassSpecs = filteredValueClasses.mapNotNull { valueClassMap[it.fqName] }
         val valueClassFqNames = filteredValueClasses.map { it.fqName }.toSet()
+
+        // `@SwiftStruct` data classes: shape validated in both modes, field types once the bridged
+        // enum / value class maps are known. Each becomes a same-named Swift struct; the Kotlin class is
+        // renamed `__Name` and bridged through `_fromKotlin` / `kotlinValue` like a hidden Kotlin enum.
+        val swiftStructScan = if (settings.swiftStructs.enabled) {
+            swiftStructParser.parseSources(
+                sources = scannedSources,
+                annotationName = settings.swiftStructs.annotationName,
+                identifiableAnnotationName = settings.identifiable.annotationName,
+                exclude = settings.swiftStructs.exclude.toSet(),
+            ).also { result ->
+                if (result.errors.isNotEmpty()) throw SwiftStructValidationException(result.errors)
+            }
+        } else {
+            SwiftStructScanResult.EMPTY
+        }
+        if (settings.generateSwift && swiftStructScan.types.isNotEmpty()) {
+            val fieldErrors = swiftStructParser.validateFieldTypes(
+                types = swiftStructScan.types,
+                kotlinEnumMap = kotlinEnumOnlyMap,
+                valueClassMap = valueClassMap,
+                foundationConfig = foundationConfig,
+                bitSize = bitSize,
+            )
+            if (fieldErrors.isNotEmpty()) throw SwiftStructValidationException(fieldErrors)
+        }
+        val swiftStructFqNames = swiftStructScan.types.map { it.fqName }.toSet()
+        val swiftStructSwiftNames = swiftStructScan.types.associate { type ->
+            type.fqName to (customTypeNames[type.fqName] ?: KotlinObjCNaming.exportedTypeName(type.enclosingNames, type.simpleName))
+        }
+        val swiftStructGenerator = SwiftStructGenerator(
+            objcPrefix = objcPrefix,
+            bitSize = bitSize,
+            foundationConfig = foundationConfig,
+            foundationExcludes = foundationExcludes,
+            generateDefaultArgs = settings.defaultsAndCopy.defaultArguments,
+        )
+        val swiftStructMap = if (settings.generateSwift) {
+            swiftStructGenerator.buildStructMap(swiftStructScan.types, swiftStructSwiftNames)
+        } else {
+            emptyMap()
+        }
+        val hiddenKotlinEnumMap: Map<String, String> = if (swiftStructMap.isEmpty()) {
+            kotlinEnumOnlyMap
+        } else {
+            BridgedKotlinTypeMap(kotlinEnumOnlyMap + swiftStructMap, swiftStructMap.keys)
+        }
 
         // `@Observable` classes: validated in both modes. The generated Swift class takes the Kotlin
         // class's name, so the Kotlin class is renamed `__Name` everywhere (API Notes + every generator).
@@ -234,6 +287,7 @@ class SwiftSupportPipeline(
 
         val hiddenTypeFqNames = buildSet {
             addAll(observableSwiftNames.keys)
+            addAll(swiftStructFqNames)
             if (hideSealed) {
                 for (h in filteredHierarchies) {
                     add(h.fqName)
@@ -246,7 +300,8 @@ class SwiftSupportPipeline(
             addAll(valueClassFqNames)
         }
         val renamedTypeMap = cleanNamingResult.buildNonHiddenTypeRenameMap(hiddenTypeFqNames) +
-            observableRenameMap(observableScan, observableSwiftNames)
+            observableRenameMap(observableScan, observableSwiftNames) +
+            swiftStructMap.mapValues { (_, swiftName) -> SwiftStructGenerator.hiddenSwiftName(swiftName) }
 
         // `kotlin.Result<T>`, `Either<E, T>`, and `@Throws` bridging. Scanned up front so the declarations
         // it bridges can be excluded from every other member / top-level generator (no double wrapping).
@@ -325,7 +380,8 @@ class SwiftSupportPipeline(
                 foundationConfig = foundationConfig,
                 foundationExcludes = foundationExcludes,
             ).generate(
-                identifiableTypes = parsedIdentifiable.validTypes,
+                // `@SwiftStruct` mirrors declare `Identifiable` on the struct itself.
+                identifiableTypes = parsedIdentifiable.validTypes.filter { it.fqName !in swiftStructFqNames },
                 hierarchies = filteredHierarchies,
                 interfaceNames = parsedSealed.interfaceNames,
                 hiddenSealedEnumMap = hiddenSealedEnumMap,
@@ -391,6 +447,7 @@ class SwiftSupportPipeline(
         val generated = mutableListOf<GeneratedSwiftFile>()
         var includeSealedProtocol = false
         var includeEnumProtocol = false
+        var includeStructProtocol = false
         var includeCastHelpers = false
 
         // Register @SwiftName renames for non-hidden classes, objects, and interfaces in API Notes.
@@ -463,6 +520,24 @@ class SwiftSupportPipeline(
             }
         }
 
+        swiftStructGenerator.generate(
+            types = swiftStructScan.types,
+            swiftNames = swiftStructSwiftNames,
+            kotlinEnums = filteredEnums,
+            bridgedTypeMap = hiddenKotlinEnumMap,
+            hierarchies = filteredHierarchies,
+            interfaceNames = parsedSealed.interfaceNames,
+            hiddenSealedEnumMap = hiddenSealedEnumMap,
+            valueClassMap = valueClassMap,
+            apiNotes = apiNotes,
+            usedFoundationTypes = usedFoundationTypes,
+            kdoc = kdocIndex,
+        )?.let { file ->
+            includeStructProtocol = true
+            includeCastHelpers = true
+            generated += file
+        }
+
         val generateDefaultArgs = settings.defaultsAndCopy.defaultArguments
         val generateDataClassCopy = settings.defaultsAndCopy.dataClassCopy
         val defaultsExcludes = settings.defaultsAndCopy.exclude.toSet()
@@ -488,7 +563,8 @@ class SwiftSupportPipeline(
                     memberPropertyRenames = cleanNamingResult.memberPropertyRenames,
                     memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
                     valueClassMap = valueClassMap,
-                ).map { it.withoutClaimedMembers(resultThrowsClaims) }
+                ).filter { it.fqName !in swiftStructFqNames }
+                    .map { it.withoutClaimedMembers(resultThrowsClaims) }
             } else {
                 emptyList()
             }
@@ -529,7 +605,7 @@ class SwiftSupportPipeline(
             }
             val classDecls = constructorCopyParser.parseFiles(
                 sources = sources,
-                skipFqNames = sealedSkipFqNames,
+                skipFqNames = sealedSkipFqNames + swiftStructFqNames,
             ).filter { decl ->
                 decl.simpleName !in defaultsExcludes &&
                     decl.relativeQualifiedName !in defaultsExcludes &&
@@ -814,6 +890,7 @@ class SwiftSupportPipeline(
             includeSealedProtocol = includeSealedProtocol,
             includeCastHelpers = includeCastHelpers,
             includeEnumProtocol = includeEnumProtocol,
+            includeStructProtocol = includeStructProtocol,
             bitSize = bitSize,
             usedFoundationTypes = usedFoundationTypes,
             valueClasses = valueClassSpecs,

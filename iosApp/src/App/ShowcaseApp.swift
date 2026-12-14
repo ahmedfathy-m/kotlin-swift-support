@@ -54,6 +54,9 @@ struct ShowcaseHomeView: View {
                     NavigationLink("Value Classes → Wrapper Structs") {
                         ValueClassesShowcaseView()
                     }
+                    NavigationLink("@SwiftStruct data class → Swift struct") {
+                        SwiftStructsShowcaseView()
+                    }
                     NavigationLink("@Immutable → Swift 6 Sendable") {
                         SendableConcurrencyShowcaseView()
                     }

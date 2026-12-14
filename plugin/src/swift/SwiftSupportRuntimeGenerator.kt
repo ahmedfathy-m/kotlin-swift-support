@@ -8,6 +8,7 @@ class SwiftSupportRuntimeGenerator {
         includeSealedProtocol: Boolean,
         includeCastHelpers: Boolean,
         includeEnumProtocol: Boolean = false,
+        includeStructProtocol: Boolean = false,
         bitSize: PlatformBitSize = PlatformBitSize.BITS_64,
         usedFoundationTypes: Set<FoundationTypeKind> = emptySet(),
         valueClasses: List<BridgedValueClassSpec> = emptyList(),
@@ -17,7 +18,7 @@ class SwiftSupportRuntimeGenerator {
         hiddenKotlinEnumMap: Map<String, String> = emptyMap(),
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
     ): GeneratedSwiftFile? {
-        if (!includeSealedProtocol && !includeCastHelpers && !includeEnumProtocol) return null
+        if (!includeSealedProtocol && !includeCastHelpers && !includeEnumProtocol && !includeStructProtocol) return null
 
         val intFromNumber = when (bitSize) {
             PlatformBitSize.BITS_64 -> "Int(n.int64Value)"
@@ -62,6 +63,18 @@ class SwiftSupportRuntimeGenerator {
                 appendLine("}")
             }
 
+            if (includeStructProtocol) {
+                appendLine()
+                appendLine("/// A Swift value-type mirror of a Kotlin `@SwiftStruct` data class.")
+                appendLine("public protocol KotlinBridgedStruct {")
+                appendLine("    associatedtype KotlinStructType: AnyObject")
+                appendLine()
+                appendLine("    /// A new Kotlin instance holding this struct's values.")
+                appendLine("    var kotlinValue: KotlinStructType { get }")
+                appendLine("    static func _fromKotlin(_ value: KotlinStructType) -> Self")
+                appendLine("}")
+            }
+
             if (includeCastHelpers) {
                 if (includeSealedProtocol) {
                     appendLine()
@@ -75,6 +88,13 @@ class SwiftSupportRuntimeGenerator {
                     appendLine("@inline(__always)")
                     appendLine("private func _openEnumFromKotlin<E: KotlinBridgedEnum>(_ type: E.Type, value: Any?) -> E {")
                     appendLine("    E._fromKotlin(_kotlinSwiftCast(value))")
+                    appendLine("}")
+                }
+                if (includeStructProtocol) {
+                    appendLine()
+                    appendLine("@inline(__always)")
+                    appendLine("private func _openStructFromKotlin<S: KotlinBridgedStruct>(_ type: S.Type, value: Any?) -> S {")
+                    appendLine("    S._fromKotlin(_kotlinSwiftCast(value))")
                     appendLine("}")
                 }
 
@@ -104,6 +124,11 @@ class SwiftSupportRuntimeGenerator {
                 if (includeEnumProtocol) {
                     appendLine("    if let enumType = T.self as? any KotlinBridgedEnum.Type {")
                     appendLine("        return _openEnumFromKotlin(enumType, value: value) as! T")
+                    appendLine("    }")
+                }
+                if (includeStructProtocol) {
+                    appendLine("    if let structType = T.self as? any KotlinBridgedStruct.Type {")
+                    appendLine("        return _openStructFromKotlin(structType, value: value) as! T")
                     appendLine("    }")
                 }
                 appendLine("    if T.self == Void.self, value is KotlinUnit {")
@@ -149,6 +174,11 @@ class SwiftSupportRuntimeGenerator {
                 if (includeEnumProtocol) {
                     appendLine("    if let enumType = T.self as? any KotlinBridgedEnum.Type {")
                     appendLine("        return _openEnumFromKotlin(enumType, value: value) as? T")
+                    appendLine("    }")
+                }
+                if (includeStructProtocol) {
+                    appendLine("    if let structType = T.self as? any KotlinBridgedStruct.Type {")
+                    appendLine("        return _openStructFromKotlin(structType, value: value) as? T")
                     appendLine("    }")
                 }
                 appendLine("    if T.self == Void.self {")
@@ -212,6 +242,11 @@ class SwiftSupportRuntimeGenerator {
                 if (includeEnumProtocol) {
                     appendLine("    if let bridgedEnum = value as? any KotlinBridgedEnum {")
                     appendLine("        return bridgedEnum.kotlinValue")
+                    appendLine("    }")
+                }
+                if (includeStructProtocol) {
+                    appendLine("    if let bridgedStruct = value as? any KotlinBridgedStruct {")
+                    appendLine("        return bridgedStruct.kotlinValue")
                     appendLine("    }")
                 }
                 appendLine("    if value is Void {")

@@ -202,5 +202,6 @@ class DefaultsAndCopyGeneratorTest {
         override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {}
         override val observables: ObservablesSettings = object : ObservablesSettings {}
         override val combine: CombineSettings = object : CombineSettings {}
+        override val swiftStructs: SwiftStructsSettings = object : SwiftStructsSettings {}
     }
 }

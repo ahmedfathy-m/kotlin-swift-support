@@ -3,6 +3,7 @@ package com.fathy.kotlinswiftsupport.swift
 import com.fathy.kotlinswiftsupport.PlatformBitSize
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
+import com.fathy.kotlinswiftsupport.model.isSwiftStructKey
 import com.fathy.kotlinswiftsupport.model.SealedHierarchy
 import com.fathy.kotlinswiftsupport.model.SubtypeKind
 
@@ -135,8 +136,8 @@ internal class SwiftDefaultValueTranslator(
         }
 
         // 8. Hidden Kotlin enum entry (`TicketCategory.GENERAL_ADMISSION` -> `.generalAdmission`)
-        val isHiddenKotlinEnum = hiddenKotlinEnumMap.containsKey(typeRef.name) ||
-            hiddenKotlinEnumMap.containsKey(simple)
+        val isHiddenKotlinEnum = (hiddenKotlinEnumMap.containsKey(typeRef.name) || hiddenKotlinEnumMap.containsKey(simple)) &&
+            !hiddenKotlinEnumMap.isSwiftStructKey(typeRef.name) && !hiddenKotlinEnumMap.isSwiftStructKey(simple)
         if (isHiddenKotlinEnum && '.' in expr && '(' !in expr) {
             val enumPrefix = expr.substringBeforeLast('.')
             val entryName = expr.substringAfterLast('.')

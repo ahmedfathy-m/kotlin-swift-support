@@ -19,6 +19,7 @@ A Kotlin Toolchain (`jvm/amper-plugin`) plugin that bridges Kotlin Multiplatform
 - **`kotlin.Result<T>`, `Either<E, T>` & typed `throws` (`resultsAndThrows`):** `Result<T>` → Swift `Result<T, any Error>`, `Either<E, T>` → Swift 6 typed `throws(E)` with exhaustive `catch`, `@Throws(Single::class)` → typed `throws(Single)`, and `suspend` variants returning `Result<T, E>`, with `KotlinThrowable` and domain error enums conforming to Swift `Error`.
 - **`@Observable` classes → `@MainActor @Observable` Swift classes (`observables`):** Same-named Swift classes for annotated ViewModels/stores: every `StateFlow` becomes a SwiftUI-tracked property, `MutableStateFlow`s bind two-way (`$viewModel.query`), other members are forwarded, and `AutoCloseable.close()` runs on `deinit`.
 - **Combine `AnyPublisher` bridge (`combine`, opt-in):** `flow.asPublisher()` → demand-driven `AnyPublisher<Element, Never>` for UIKit / Combine / `ObservableObject` codebases, with Kotlin cancellation on `AnyCancellable` teardown. Disabled by default.
+- **`@SwiftStruct` data classes → Swift `struct`s (`swiftStructs`):** Same-named `Hashable`, `Sendable` (and opt-in `Codable` via `@SwiftStruct(codable = true)`, `Identifiable`) value-type mirrors for TCA state, `@SceneStorage`, WidgetKit, and App Intents, converted automatically at every bridged API.
 
 See [plugin/README.md](plugin/README.md) for full configuration reference and [ROADMAP.md](ROADMAP.md) for upcoming features.
 

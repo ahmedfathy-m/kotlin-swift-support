@@ -27,3 +27,14 @@ annotation class SwiftName(val name: String)
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.SOURCE)
 annotation class Observable
+
+/**
+ * Mirrors a public `data class` as a same-named Swift `struct` (`Hashable`, `Sendable`, and
+ * `Identifiable` when also `@Identifiable`) for value-type Swift APIs: TCA state, `@SceneStorage`,
+ * WidgetKit timelines, App Intents. Every bridged API converts to / from the struct automatically.
+ *
+ * @property codable Also conform the struct to Swift `Codable` (write the literal `true` / `false`).
+ */
+@Target(AnnotationTarget.CLASS)
+@Retention(AnnotationRetention.SOURCE)
+annotation class SwiftStruct(val codable: Boolean = false)

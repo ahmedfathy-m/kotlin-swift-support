@@ -221,5 +221,6 @@ class ObservableGeneratorTest {
             override val annotationName: String = annotationName
         }
         override val combine: CombineSettings = object : CombineSettings {}
+        override val swiftStructs: SwiftStructsSettings = object : SwiftStructsSettings {}
     }
 }
