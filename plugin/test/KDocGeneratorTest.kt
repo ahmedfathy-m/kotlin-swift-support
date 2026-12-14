@@ -363,5 +363,6 @@ class KDocGeneratorTest {
         override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {}
         override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {}
         override val observables: ObservablesSettings = object : ObservablesSettings {}
+        override val combine: CombineSettings = object : CombineSettings {}
     }
 }

@@ -24,6 +24,9 @@ struct ShowcaseHomeView: View {
                     NavigationLink("Flows → AsyncSequence") {
                         FlowsShowcaseView()
                     }
+                    NavigationLink("Flows → Combine AnyPublisher") {
+                        CombineShowcaseView()
+                    }
                     NavigationLink("Cancellable suspend → async throws") {
                         SuspendFunctionsShowcaseView()
                     }

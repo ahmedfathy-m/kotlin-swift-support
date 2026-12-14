@@ -162,6 +162,34 @@ TextField("Search", text: $viewModel.query)
 - **Lifecycle:** `deinit` cancels the collectors and calls `close()` when the class implements `AutoCloseable` (`close()` is not forwarded). A public primary constructor becomes a `convenience init`.
 - **Validation (both `generateSwift` modes):** The annotated type must be a public, non-generic, non-abstract class (not an interface, object, enum, sealed, or value class). Requires `flows.enabled`.
 
+### Kotlin Flows -> Combine `AnyPublisher` (`combine`, opt-in)
+For UIKit, Combine, and `ObservableObject` codebases built on `AnyPublisher` / `Set<AnyCancellable>` pipelines. **Disabled by default**; enable it in the plugin declaration (requires `flows`):
+
+```yaml
+plugins:
+  kotlin-swift-support:
+    combine:
+      enabled: true
+```
+
+`KotlinCombine.swift` then adds `asPublisher()` to `KotlinFlow`, `KotlinSharedFlow`, and `KotlinStateFlow`:
+
+```swift
+stream.state.asPublisher()                 // AnyPublisher<CounterSnapshot, Never>
+    .map(\.count)
+    .receive(on: DispatchQueue.main)
+    .assign(to: &$count)
+
+stream.events.asPublisher()
+    .receive(on: DispatchQueue.main)
+    .sink { event in ... }
+    .store(in: &cancellables)
+```
+
+- **Demand-driven:** Built directly on the rendezvous-channel `KotlinSwiftFlowSubscription` (no intermediate `Task` or buffer): Kotlin collection starts when the subscriber first requests demand and exactly one Kotlin element is pulled per unit of demand, preserving Kotlin backpressure and `StateFlow` conflation. Each subscription collects independently.
+- **Lifecycle:** `StateFlow` publishers emit the current value first; a completing Kotlin `Flow` sends `.finished`; cancelling the `AnyCancellable` (or a terminating operator such as `prefix(_:)` / `first()`) cancels the Kotlin collector. Uncaught Kotlin exceptions trap, matching the `AsyncSequence` adapters (`Failure` is `Never`).
+- **Threading:** Elements are delivered on Kotlin's emitting thread; add `.receive(on: DispatchQueue.main)` before touching UI.
+
 ## Configuration
 
 Register in `project.yaml`:
@@ -241,6 +269,8 @@ plugins:
       enabled: true
       annotationName: Observable     # simple or fully-qualified
       exclude: []
+    combine:
+      enabled: false                 # opt-in: asPublisher() on Kotlin Flows
 ```
 
 ## Framework Injection (Read-Only Swift Overlay)

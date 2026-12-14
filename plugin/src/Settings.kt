@@ -112,6 +112,9 @@ interface Settings {
 
     /** Configuration for generating `@MainActor @Observable` Swift classes from annotated Kotlin types exposing `StateFlow`s. */
     val observables: ObservablesSettings
+
+    /** Opt-in Combine `AnyPublisher` bridge for Kotlin Flows (disabled by default). */
+    val combine: CombineSettings
 }
 
 @Configurable
@@ -351,4 +354,14 @@ interface ObservablesSettings {
 
     /** Simple names, relative qualified names, or fully-qualified names of annotated types to skip. */
     val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface CombineSettings {
+    /**
+     * Opt-in: emits `KotlinCombine.swift` with `asPublisher()` on `KotlinFlow`, `KotlinSharedFlow`, and
+     * `KotlinStateFlow`, bridging Kotlin Flows to demand-driven Combine `AnyPublisher<Element, Never>`s
+     * for UIKit / Combine codebases. Disabled by default; requires `flows`.
+     */
+    val enabled: Boolean get() = false
 }

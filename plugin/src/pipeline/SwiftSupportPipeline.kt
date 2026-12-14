@@ -39,6 +39,7 @@ import com.fathy.kotlinswiftsupport.swift.FoundationTypeKind
 import com.fathy.kotlinswiftsupport.swift.GeneratedSwiftFile
 import com.fathy.kotlinswiftsupport.swift.IdentifiableGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinEnumGenerator
+import com.fathy.kotlinswiftsupport.swift.CombineGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
 import com.fathy.kotlinswiftsupport.swift.ObservableGenerator
 import com.fathy.kotlinswiftsupport.swift.ObservableResultThrowsContext
@@ -223,6 +224,9 @@ class SwiftSupportPipeline(
                 "kotlin-swift-support: observables requires flows.enabled (found @${settings.observables.annotationName} " +
                     "on ${observableScan.types.joinToString { it.relativeQualifiedName }})",
             )
+        }
+        if (settings.generateSwift && settings.combine.enabled && !settings.flows.enabled) {
+            throw IllegalStateException("kotlin-swift-support: combine requires flows.enabled")
         }
         val observableSwiftNames = observableScan.types.associate { type ->
             type.fqName to (customTypeNames[type.fqName] ?: KotlinObjCNaming.exportedTypeName(type.enclosingNames, type.simpleName))
@@ -620,6 +624,9 @@ class SwiftSupportPipeline(
 
             includeCastHelpers = true
             generated += flowArtifacts.swiftFile
+            if (settings.combine.enabled) {
+                generated += CombineGenerator.generate()
+            }
 
             if (kotlinGeneratedDir != null) {
                 kotlinGeneratedDir.createDirectories()

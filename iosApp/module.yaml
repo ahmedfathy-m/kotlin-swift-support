@@ -13,6 +13,8 @@ plugins:
     enabled: true
     generateSwift: true
     platformBitSize: 64
+    combine:
+      enabled: true   # opt-in: Kotlin Flow → Combine AnyPublisher
     sourceModules:
       - ../shared
       - .

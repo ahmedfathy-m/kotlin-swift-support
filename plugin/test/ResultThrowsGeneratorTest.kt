@@ -222,5 +222,6 @@ class ResultThrowsGeneratorTest {
             override val suspendEitherStyle: String = suspendEitherStyle
         }
         override val observables: ObservablesSettings = object : ObservablesSettings {}
+        override val combine: CombineSettings = object : CombineSettings {}
     }
 }

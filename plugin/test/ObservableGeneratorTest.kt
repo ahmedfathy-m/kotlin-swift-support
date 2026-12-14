@@ -220,5 +220,6 @@ class ObservableGeneratorTest {
             override val enabled: Boolean = enabled
             override val annotationName: String = annotationName
         }
+        override val combine: CombineSettings = object : CombineSettings {}
     }
 }

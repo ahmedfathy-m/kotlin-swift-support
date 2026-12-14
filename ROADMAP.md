@@ -16,17 +16,12 @@
 - **Cancellable `suspend` functions (`suspendFunctions`):** Bridges public Kotlin `suspend` functions (classes, interfaces, objects, enums, sealed types, value classes, and top-level functions) to cancellable Swift `async throws` APIs via an on-demand Kotlin `Job`-handle bridge (`KotlinSwiftSuspendBridge.kt`) and Swift `withTaskCancellationHandler` wrappers (`KotlinSuspendFunctions.swift`), propagating Swift `Task` cancellation immediately to Kotlin coroutines, mapping `CancellationException` → `CancellationError` and other `Throwable`s → Swift `Error`, and applying full type refinement, default arguments, `@SwiftName`, ARC `do*` cleanup, and DocC docs.
 - **`kotlin.Result<T>`, `Either<E, T>` & typed `throws` (`resultsAndThrows`):** Bridges non-`suspend` functions/properties returning `kotlin.Result<T>` to Swift `Result<T, any Error>`, configured `Either<E, T>` types (custom sealed hierarchies auto-detected, Arrow fallback) to Swift 6 typed `throws(E)`, and `@Throws(Single::class)` functions to typed `throws(Single)` via an on-demand Kotlin bridge (`KotlinSwiftResultBridge.kt`) and `KotlinResultsAndThrows.swift`; `suspend` functions return `Result<T, E>` (or `throws(KotlinSuspendError<E>)`), `KotlinThrowable` and `Either` failure types conform to Swift `Error`, and bridged declarations are excluded from every other generator.
 - **`@Observable` classes → same-named `@MainActor @Observable` Swift classes (`observables`):** Classic multi-`StateFlow` ViewModels (or any annotated class) get a generated Swift class with the Kotlin name (the Kotlin class becomes `__Name`, reachable via `kotlinObject`), tracking every public `StateFlow` (including inherited ones) as a SwiftUI-observable property seeded synchronously from `.value`, binding `MutableStateFlow`s two-way, passing `SharedFlow`/`Flow`s through, forwarding plain properties, functions, `suspend` functions, and `Result`/`Either`/`@Throws` functions, and calling `AutoCloseable.close()` on `deinit` (`KotlinObservables.swift`).
+- **Combine `AnyPublisher` bridge (`combine`, opt-in):** `asPublisher()` on `KotlinFlow`, `KotlinSharedFlow`, and `KotlinStateFlow` returning `AnyPublisher<Element, Never>` (`KotlinCombine.swift`), backed directly by the demand-driven Kotlin subscription: collection starts on first demand, exactly one Kotlin element is requested per unit of Combine demand, Flow completion maps to `.finished`, and cancelling the `AnyCancellable` (or operators like `prefix(_:)`) cancels the Kotlin collector. Disabled by default; enable with `combine.enabled: true`.
 - **Read-only Swift overlay:** Compiled directly into `KotlinModules.framework` (`Modules/KotlinModules.swiftmodule/` + `KotlinSwiftSupport.o`), never exposed as editable Swift files inside `iosApp/src/`.
 
 ---
 
 ## Upcoming Features
-
-### UIKit / Combine / Legacy SwiftUI Codebases
-
-#### 2.4 Combine `AnyPublisher` Bridge
-- **Problem:** UIKit and Combine-based iOS apps rely on `AnyPublisher` and `Set<AnyCancellable>` pipelines rather than `AsyncSequence`.
-- **Proposed design:** Emit `.asPublisher()` extensions on `KotlinFlow`, `KotlinStateFlow`, and `KotlinSharedFlow` bridging directly to Combine `AnyPublisher<Element, Never>`.
 
 ### TCA / WidgetKit / Live Activities / Value-Type SwiftUI
 
