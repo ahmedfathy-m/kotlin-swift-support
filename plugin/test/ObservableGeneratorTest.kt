@@ -45,9 +45,10 @@ class ObservableGeneratorTest {
 
             // MutableStateFlow -> two-way property.
             assertContains(swift, "public var query: String {")
-            assertContains(swift, "kotlinObject.__query.setValue(_kotlinSwiftToKotlin(newValue))")
+            assertContains(swift, "kotlinObject.__query.setValue(newValue)")
             assertContains(swift, "private var _kssQuery: String")
             assertContains(swift, "if !_kssSame(self._kssQuery, value) { self._kssQuery = value }")
+            assertContains(swift, "kotlinObject.__selectedIds.setValue(newValue.map { KotlinLong(longLong: Int64(\$0)) })")
 
             // SharedFlow passes through untracked.
             assertContains(swift, "public var events: KotlinSharedFlow<String> {")
@@ -67,6 +68,11 @@ class ObservableGeneratorTest {
                 swift,
                 "public func bookmark(id: Int, isolation: isolated (any Actor)? = #isolation) async throws -> Bool {\n" +
                     "        try await kotlinObject.bookmark(id: id, isolation: isolation)",
+            )
+            assertContains(
+                swift,
+                "public func runScoped(isolation: String, _kssIsolation: isolated (any Actor)? = #isolation) async throws {\n" +
+                    "        try await kotlinObject.runScoped(isolation: isolation, _kssIsolation: _kssIsolation)",
             )
             assertContains(swift, "public func parsePageSize(raw: String) -> Result<Int32, any Error> {")
             assertFalse(swift.contains("public func close("), "close() is owned by deinit")
@@ -177,6 +183,7 @@ class ObservableGeneratorTest {
                 val isLoading: StateFlow<Boolean> = MutableStateFlow(false)
                 val errorMessage: StateFlow<String?> = MutableStateFlow(null)
                 val query = MutableStateFlow("")
+                val selectedIds: MutableStateFlow<List<Long>> = MutableStateFlow(emptyList())
                 val events: SharedFlow<String> = MutableSharedFlow()
                 val title: String = "Articles"
                 var draft: String = ""
@@ -184,6 +191,7 @@ class ObservableGeneratorTest {
                 fun refresh() {}
                 fun select(id: Long) {}
                 suspend fun bookmark(id: Long): Boolean = true
+                suspend fun runScoped(isolation: String) {}
                 fun parsePageSize(raw: String): Result<Int> = runCatching { raw.toInt() }
                 private fun helper() {}
                 override fun close() {}

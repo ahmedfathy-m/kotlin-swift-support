@@ -24,9 +24,10 @@ internal class SendableGenerator {
         hiddenKotlinEnumMap: Map<String, String>,
         renamedTypeMap: Map<String, String> = emptyMap(),
         valueClassFqNames: Set<String> = emptySet(),
+        swiftStructFqNames: Set<String> = emptySet(),
     ): GeneratedSwiftFile? {
         val lines = types.mapNotNull { type ->
-            conformanceLine(type, hierarchyFqNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassFqNames)
+            conformanceLine(type, hierarchyFqNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassFqNames, swiftStructFqNames)
         }.distinct()
         if (lines.isEmpty()) return null
 
@@ -51,8 +52,9 @@ internal class SendableGenerator {
         hiddenKotlinEnumMap: Map<String, String>,
         renamedTypeMap: Map<String, String> = emptyMap(),
         valueClassFqNames: Set<String> = emptySet(),
+        swiftStructFqNames: Set<String> = emptySet(),
     ): Set<String> = types.mapNotNull { type ->
-        conformanceLine(type, hierarchyFqNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassFqNames)
+        conformanceLine(type, hierarchyFqNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassFqNames, swiftStructFqNames)
             ?.removePrefix("extension ")
             ?.substringBefore(':')
     }.toSet()
@@ -64,9 +66,11 @@ internal class SendableGenerator {
         hiddenKotlinEnumMap: Map<String, String>,
         renamedTypeMap: Map<String, String>,
         valueClassFqNames: Set<String>,
+        swiftStructFqNames: Set<String>,
     ): String? {
         if (type.visibility != Visibility.PUBLIC) return null
         if (type.fqName in valueClassFqNames) return null
+        if (type.fqName in swiftStructFqNames) return null
 
         val isSealed = type.kind == ImmutableKind.SEALED_CLASS || type.kind == ImmutableKind.SEALED_INTERFACE
         val hiddenEnumName = hiddenSealedEnumMap[type.fqName]

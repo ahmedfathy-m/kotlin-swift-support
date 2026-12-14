@@ -41,6 +41,10 @@ class CombineGeneratorTest {
             assertContains(swift, "guard subscriber != nil, !inFlight, demand > .none, let kotlin = kotlinSubscription else {")
             assertContains(swift, "kotlin?.cancel()")
             assertContains(swift, "subscriber?.receive(completion: .finished)")
+            val deliverBody = swift.substringAfter("private func deliver(")
+            val receiveIdx = deliverBody.indexOf("let more = subscriber.receive(element)")
+            val clearInFlightIdx = deliverBody.indexOf("inFlight = false")
+            assertTrue(receiveIdx in 0 until clearInFlightIdx, "inFlight must stay true across subscriber.receive(element) to serialize deliveries")
 
             SwiftSupportPipeline(testSettings()).run(root)
             assertFalse(root.resolve("generated/KotlinCombine.swift").exists())

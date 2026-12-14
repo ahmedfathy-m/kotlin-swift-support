@@ -244,6 +244,7 @@ class SwiftSupportPipeline(
         val swiftStructGenerator = SwiftStructGenerator(
             objcPrefix = objcPrefix,
             bitSize = bitSize,
+            refinePrimitives = refinePrimitives,
             foundationConfig = foundationConfig,
             foundationExcludes = foundationExcludes,
             generateDefaultArgs = settings.defaultsAndCopy.defaultArguments,
@@ -786,6 +787,7 @@ class SwiftSupportPipeline(
                     hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                     renamedTypeMap = renamedTypeMap,
                     valueClassFqNames = valueClassFqNames,
+                    swiftStructFqNames = swiftStructFqNames,
                 )
             } else {
                 emptySet()
@@ -883,6 +885,7 @@ class SwiftSupportPipeline(
                 hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                 renamedTypeMap = renamedTypeMap,
                 valueClassFqNames = valueClassFqNames,
+                swiftStructFqNames = swiftStructFqNames,
             )?.let { generated += it }
         }
 

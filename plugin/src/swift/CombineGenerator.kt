@@ -112,19 +112,19 @@ internal object CombineGenerator {
             }
 
             private func deliver(_ raw: Any?) {
-                let element: S.Input = _kotlinSwiftCast(raw)
                 lock.lock()
                 guard let subscriber else {
                     lock.unlock()
                     return
                 }
-                inFlight = false
                 demand -= 1
                 lock.unlock()
 
+                let element: S.Input = _kotlinSwiftCast(raw)
                 let more = subscriber.receive(element)
 
                 lock.lock()
+                inFlight = false
                 if self.subscriber != nil {
                     demand += more
                 }

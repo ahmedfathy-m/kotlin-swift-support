@@ -161,6 +161,9 @@ class SwiftStructGeneratorTest {
             data class HoldsClass(val holder: Holder)
 
             @SwiftStruct
+            data class HoldsCollection(val items: Collection<String>)
+
+            @SwiftStruct
             data class Node(val value: Int, val next: Node?)
 
             @SwiftStruct
@@ -181,8 +184,43 @@ class SwiftStructGeneratorTest {
                 SwiftSupportPipeline(testSettings()).run(root, kotlinGeneratedDir = kotlinGenDir)
             }
             assertContains(typeError.message!!, "'HoldsClass': field 'holder': 'Holder' is not a Swift value type")
+            assertContains(typeError.message!!, "'HoldsCollection': field 'items': 'Collection' is not a Swift value type")
             assertContains(typeError.message!!, "'Node': recursive non-collection fields (Node.next)")
             assertFalse(typeError.message!!.contains("'Tree'"), "Recursion through a List is fine")
+        }
+    }
+
+    @Test
+    fun `emits collection runtime bridging for Flows of SwiftStructs and skips redundant Sendable on hidden class`() {
+        val source = """
+            package com.example.drafts
+
+            import kotlinx.coroutines.flow.MutableStateFlow
+            import kotlinx.coroutines.flow.StateFlow
+
+            annotation class SwiftStruct(val codable: Boolean = false)
+            annotation class Immutable
+
+            @Immutable
+            @SwiftStruct
+            data class Item(val id: Long, val name: String)
+
+            class Store {
+                val items: StateFlow<List<Item>> = MutableStateFlow(emptyList())
+            }
+        """.trimIndent()
+        withFixture(source) { root, kotlinGenDir ->
+            SwiftSupportPipeline(testSettings()).run(root, kotlinGeneratedDir = kotlinGenDir)
+            val runtime = root.resolve("generated/KotlinSwiftSupport.swift").readText()
+            assertContains(runtime, "extension Array: _KotlinSwiftCollectionFromKotlin")
+            assertContains(runtime, "extension Set: _KotlinSwiftCollectionFromKotlin")
+            assertContains(runtime, "extension Dictionary: _KotlinSwiftCollectionFromKotlin")
+            assertContains(runtime, "extension Array: _KotlinSwiftCollectionToKotlin")
+            assertContains(runtime, "guard let value, !(value is NSNull) else { return nil }")
+            assertFalse(
+                root.resolve("generated/SendableConformances.swift").exists(),
+                "SwiftStruct mirrors already conform to Sendable and should not emit extension __Item: @unchecked Sendable",
+            )
         }
     }
 

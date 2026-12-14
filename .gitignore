@@ -1,5 +1,6 @@
 /build/
 .idea/
+.claude/
 .DS_Store
 **/.DS_Store
 **/module.xcodeproj/*

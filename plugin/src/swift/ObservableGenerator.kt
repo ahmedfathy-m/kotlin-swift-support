@@ -167,11 +167,22 @@ internal class ObservableGenerator(
                 val name = KotlinObjCNaming.escapeSwiftIdentifier(flow.name)
                 val elem = elementType(flow)
                 if (flow.isMutableStateFlow) {
+                    val toKotlinExpr = SwiftValueBridge.swiftToKotlinExpr(
+                        expr = "newValue",
+                        typeRef = flow.elementType,
+                        bitSize = bitSize,
+                        refinePrimitives = refinePrimitives,
+                        hiddenEnumMap = hiddenSealedEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        insideCollection = !flow.elementType.isNullable,
+                        foundationConfig = ownerFoundation,
+                        valueClassMap = valueClassMap,
+                    )
                     appendLine("    public var $name: $elem {")
                     appendLine("        get { ${storageName(flow)} }")
                     appendLine("        set {")
                     appendLine("            ${storageName(flow)} = newValue")
-                    appendLine("            kotlinObject.__${flow.name}.setValue(_kotlinSwiftToKotlin(newValue))")
+                    appendLine("            kotlinObject.__${flow.name}.setValue($toKotlinExpr)")
                     appendLine("        }")
                     appendLine("    }")
                 } else {
@@ -284,7 +295,7 @@ internal class ObservableGenerator(
                     val clause = ctx.generator.swiftEffectsAndReturn(
                         decl, owner, ctx.scan, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap,
                     )
-                    val args = listOf(callArguments(decl.params, decl.swiftName), "isolation: $isolation").filter { it.isNotEmpty() }.joinToString(", ")
+                    val args = listOf(callArguments(decl.params, decl.swiftName), "$isolation: $isolation").filter { it.isNotEmpty() }.joinToString(", ")
                     method(name, fullParams, clause, "try await kotlinObject.$name($args)")
                 }
                 resultThrows != null && resultThrows.claims.claimsFunction(fq, fn.name, arity) -> {
@@ -356,6 +367,7 @@ internal class ObservableGenerator(
                 val value = KotlinObjCNaming.escapeSwiftIdentifier(p.name)
                 when (val label = customName?.parameterLabels?.getOrNull(i) ?: p.name) {
                     "_" -> value
+                    "var", "let", "inout" -> "`$label`: $value"
                     else -> "$label: $value"
                 }
             }.joinToString(", ")

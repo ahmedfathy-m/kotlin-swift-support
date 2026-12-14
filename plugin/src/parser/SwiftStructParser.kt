@@ -119,7 +119,7 @@ internal class SwiftStructParser {
             if (type.isStarProjection) return "star projections are not supported"
             val simple = type.name.substringAfterLast('.')
             when (simple) {
-                "List", "MutableList", "Set", "MutableSet", "Collection" -> {
+                "List", "MutableList", "Set", "MutableSet" -> {
                     val elem = type.typeArguments.firstOrNull() ?: return "'$simple' needs a type argument"
                     return unsupported(elem, visitingValueClasses)
                 }
