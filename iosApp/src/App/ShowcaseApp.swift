@@ -30,6 +30,9 @@ struct ShowcaseHomeView: View {
                     NavigationLink("Result & Either → typed throws") {
                         ResultsAndThrowsShowcaseView()
                     }
+                    NavigationLink("@Observable ViewModels → SwiftUI") {
+                        ObservablesShowcaseView()
+                    }
                     NavigationLink("Primitives & 64-bit Unboxing") {
                         PrimitivesShowcaseView()
                     }

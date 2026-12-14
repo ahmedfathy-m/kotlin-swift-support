@@ -109,6 +109,9 @@ interface Settings {
 
     /** Configuration for bridging `kotlin.Result<T>`, `Either<E, T>`, and `@Throws` functions to Swift `Result` and Swift 6 typed `throws`. */
     val resultsAndThrows: ResultsAndThrowsSettings
+
+    /** Configuration for generating `@MainActor @Observable` Swift classes from annotated Kotlin types exposing `StateFlow`s. */
+    val observables: ObservablesSettings
 }
 
 @Configurable
@@ -329,5 +332,23 @@ interface ResultsAndThrowsSettings {
     val suspendEitherStyle: String get() = "result"
 
     /** Simple names, relative qualified names, or fully-qualified names of types or top-level files/functions to exclude. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface ObservablesSettings {
+    /**
+     * Generates a `@MainActor @Observable` Swift class for every Kotlin class annotated with
+     * [annotationName] (typically a ViewModel): each public `StateFlow` becomes a tracked property
+     * (public `MutableStateFlow`s become two-way), other public members are forwarded, and
+     * `AutoCloseable.close()` runs on `deinit`. The Swift class keeps the Kotlin class's name; the
+     * Kotlin class itself is exposed as `__Name` (via `kotlinObject`). Requires `flows`.
+     */
+    val enabled: Boolean get() = true
+
+    /** Simple or fully-qualified name of the marker annotation. */
+    val annotationName: String get() = "Observable"
+
+    /** Simple names, relative qualified names, or fully-qualified names of annotated types to skip. */
     val exclude: List<String> get() = emptyList()
 }

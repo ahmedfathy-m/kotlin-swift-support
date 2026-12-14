@@ -376,5 +376,6 @@ class SuspendFunctionGeneratorTest {
         override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {
             override val enabled: Boolean = resultsAndThrowsEnabled
         }
+        override val observables: ObservablesSettings = object : ObservablesSettings {}
     }
 }

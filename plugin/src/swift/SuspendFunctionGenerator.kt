@@ -210,27 +210,16 @@ internal class SuspendFunctionGenerator(
                     else -> owner.fqName
                 }
 
-                val returnBridge = classifyReturnBridge(fn.returnType, owner, scanResult).let { rb ->
-                    // `Result<T, E>` / `throws(KotlinSuspendError<E>)` require `E: Error`: fall back to the
-                    // standard bridge when the failure type can't conform (e.g. `Either<String, T>`).
-                    if (rb is SuspendReturnBridge.Either) {
-                        val failureSwift = KotlinObjCNaming.mapTypeToSwift(
-                            typeRef = rb.failureType,
-                            parentTypeParamNames = emptySet(),
-                            interfaceNames = interfaceNames,
-                            hiddenSealedEnumMap = hiddenSealedEnumMap,
-                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
-                            bitSize = bitSize,
-                            unboxPrimitives = refinePrimitives,
-                            foundationConfig = ownerFoundationConfig(owner),
-                            renamedTypeMap = renamedTypeMap,
-                            valueClassMap = valueClassMap,
-                        )
-                        if (ResultThrowsGenerator.canConformToSwiftError(failureSwift)) rb else SuspendReturnBridge.Standard
-                    } else {
-                        rb
-                    }
-                }
+                val returnBridge = effectiveReturnBridge(
+                    fn = fn,
+                    owner = owner,
+                    scanResult = scanResult,
+                    interfaceNames = interfaceNames,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassMap = valueClassMap,
+                )
                 val entry = BridgedSuspendEntry(
                     owner = owner,
                     fn = fn,
@@ -307,6 +296,99 @@ internal class SuspendFunctionGenerator(
             collectedErrorSwiftTypes = collectedErrorSwiftTypes,
             usedKotlinSuspendError = usedKotlinSuspendError,
         )
+    }
+
+    /**
+     * [classifyReturnBridge], falling back to the standard bridge when an `Either` failure type can't
+     * conform to Swift `Error` (`Result<T, E>` / `throws(KotlinSuspendError<E>)` require `E: Error`).
+     */
+    private fun effectiveReturnBridge(
+        fn: SuspendFunctionDecl,
+        owner: SuspendFunctionOwner,
+        scanResult: SuspendScanResult,
+        interfaceNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+    ): SuspendReturnBridge {
+        val rb = classifyReturnBridge(fn.returnType, owner, scanResult)
+        if (rb !is SuspendReturnBridge.Either) return rb
+        val failureSwift = mapSwift(rb.failureType, owner, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap)
+        return if (ResultThrowsGenerator.canConformToSwiftError(failureSwift)) rb else SuspendReturnBridge.Standard
+    }
+
+    private fun mapSwift(
+        typeRef: KotlinTypeRef,
+        owner: SuspendFunctionOwner,
+        interfaceNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+        insideSwiftGeneric: Boolean = false,
+    ): String = KotlinObjCNaming.mapTypeToSwift(
+        typeRef = typeRef,
+        parentTypeParamNames = emptySet(),
+        interfaceNames = interfaceNames,
+        hiddenSealedEnumMap = hiddenSealedEnumMap,
+        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+        insideSwiftGeneric = insideSwiftGeneric,
+        bitSize = bitSize,
+        unboxPrimitives = refinePrimitives,
+        foundationConfig = ownerFoundationConfig(owner),
+        renamedTypeMap = renamedTypeMap,
+        valueClassMap = valueClassMap,
+    )
+
+    /** Swift base name of the wrapper [generate] emits for [fn] (`@SwiftName`, ARC `do*` cleanup). */
+    internal fun swiftFunctionName(fn: SuspendFunctionDecl, owner: SuspendFunctionOwner): String {
+        val allowStripDoPrefix = stripDoPrefix && !isExcluded(owner, cleanNamingExcludes)
+        val raw = when {
+            fn.swiftName != null -> fn.swiftName.baseName
+            allowStripDoPrefix && fn.name != "init" -> fn.name
+            else -> KotlinObjCNaming.objcMethodName(fn.name)
+        }
+        return KotlinObjCNaming.escapeSwiftIdentifier(raw)
+    }
+
+    /**
+     * The effects and return clause of the wrapper [generate] emits for [fn], e.g. `async throws`,
+     * `async throws -> Result<Receipt, CheckoutError>`, or `async throws(KotlinSuspendError<E>) -> T`.
+     */
+    internal fun swiftEffectsAndReturn(
+        fn: SuspendFunctionDecl,
+        owner: SuspendFunctionOwner,
+        scanResult: SuspendScanResult,
+        interfaceNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+    ): String {
+        fun map(t: KotlinTypeRef, generic: Boolean) =
+            mapSwift(t, owner, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap, generic)
+        return when (val rb = effectiveReturnBridge(fn, owner, scanResult, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap)) {
+            is SuspendReturnBridge.KotlinResult ->
+                "async throws -> Result<${rb.successType?.let { map(it, true) } ?: "Void"}, any Error>"
+            is SuspendReturnBridge.Either -> {
+                val failure = map(rb.failureType, false)
+                if (suspendEitherStyle == SuspendEitherStyle.TYPED_THROWS) {
+                    "async throws(KotlinSuspendError<$failure>)" + (rb.successType?.let { " -> ${map(it, false)}" } ?: "")
+                } else {
+                    "async throws -> Result<${rb.successType?.let { map(it, true) } ?: "Void"}, $failure>"
+                }
+            }
+            SuspendReturnBridge.Standard -> {
+                val rt = fn.returnType
+                val flow = rt?.let { detectFlowReturn(it) }
+                when {
+                    rt == null -> "async throws"
+                    flow != null -> "async throws -> ${flow.first.swiftTypeName}<${map(flow.second, true)}>"
+                    else -> "async throws -> ${map(rt, false)}"
+                }
+            }
+        }
     }
 
     private fun classifyReturnBridge(

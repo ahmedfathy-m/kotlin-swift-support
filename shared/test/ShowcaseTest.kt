@@ -7,6 +7,8 @@ import com.fathy.showcase.flows.CounterStream
 import com.fathy.showcase.foundation.EventPass
 import com.fathy.showcase.immutable.ConcurrencyPayload
 import com.fathy.showcase.naming.RawPricingEngine
+import com.fathy.showcase.observables.ArticleListEvent
+import com.fathy.showcase.observables.ArticleListViewModel
 import com.fathy.showcase.naming.formatCurrencyAmount
 import com.fathy.showcase.naming.formatGreeting
 import com.fathy.showcase.primitives.MetricsSnapshot
@@ -24,11 +26,18 @@ import com.fathy.showcase.valueclasses.EventID
 import com.fathy.showcase.valueclasses.MoneyEGP
 import com.fathy.showcase.valueclasses.SeatCode
 import com.fathy.showcase.valueclasses.TicketReservation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -124,5 +133,43 @@ class ShowcaseTest {
         assertTrue(repo.fetchExchangeRate("XYZ").isFailure)
         assertEquals("USD", parseCurrencyCode(" usd ").getOrThrow())
         assertTrue(parseCurrencyCode("US").isFailure)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `observable view model exposes state flows, two-way filters, and events`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            val vm = ArticleListViewModel(pageSize = 2)
+            assertEquals("Articles", vm.title)
+            assertTrue(vm.articles.value.isEmpty())
+
+            vm.refresh()
+            advanceUntilIdle()
+            assertFalse(vm.isLoading.value)
+            assertEquals(2, vm.articles.value.size)
+            assertEquals(1L, vm.refreshCount)
+            assertEquals(2, vm.visibleArticles.value.size)
+
+            val first = vm.articles.value.first()
+            vm.query.value = first.title
+            advanceUntilIdle()
+            assertEquals(listOf(first), vm.visibleArticles.value)
+
+            vm.query.value = ""
+            vm.priorityFilter.value = Priority.HIGH
+            advanceUntilIdle()
+            assertTrue(vm.visibleArticles.value.all { it.priority == Priority.HIGH })
+
+            val event = async(UnconfinedTestDispatcher(testScheduler)) { vm.events.first() }
+            vm.select(first.id)
+            assertEquals(ArticleListEvent.Opened(first.id, first.title), event.await())
+
+            assertEquals(4, vm.parsePageSize(" 4 ").getOrThrow())
+            assertTrue(vm.parsePageSize("42").isFailure)
+            vm.close()
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

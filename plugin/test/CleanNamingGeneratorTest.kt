@@ -329,5 +329,6 @@ class CleanNamingGeneratorTest {
             override val enabled: Boolean = suspendFunctionsEnabled
         }
         override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {}
+        override val observables: ObservablesSettings = object : ObservablesSettings {}
     }
 }

@@ -23,6 +23,8 @@ data class FlowMember(
     val elementType: KotlinTypeRef,
     val params: List<FlowFunctionParam> = emptyList(),
     val declaringOwnerFqName: String? = null,
+    /** Property declared as (or initialized with) a `MutableStateFlow`: writable from Swift. */
+    val isMutableStateFlow: Boolean = false,
 )
 
 data class FlowOwner(

@@ -413,6 +413,11 @@ private class SingleFileFlowParser(private val tokens: List<Token>) {
         }
 
         val resolvedType = explicitType ?: inferPropertyType(initTokens, backingTypes)
+        val isMutableStateFlow = if (explicitType != null) {
+            explicitType.name.substringAfterLast('.') == "MutableStateFlow"
+        } else {
+            initTokens.firstOrNull()?.let { it.kind == TokenKind.IDENTIFIER && it.text == "MutableStateFlow" } == true
+        }
         if (resolvedType != null) {
             backingTypes[propName] = resolvedType
             if (visibilityOf(modifiers) == Visibility.PUBLIC && "override" !in modifiers) {
@@ -422,6 +427,7 @@ private class SingleFileFlowParser(private val tokens: List<Token>) {
                         kind = FlowMemberKind.PROPERTY,
                         flowKind = flowKind,
                         elementType = elemType,
+                        isMutableStateFlow = isMutableStateFlow && flowKind == FlowKind.STATE_FLOW,
                     )
                 }
             }
@@ -560,6 +566,14 @@ private class SingleFileFlowParser(private val tokens: List<Token>) {
                     return KotlinTypeRef(container, listOf(arg))
                 }
             }
+            // Inferred from a single literal argument `MutableStateFlow("")` / `(false)` / `(0L)`.
+            if (head.text == "MutableStateFlow" &&
+                exprTokens.size >= 4 &&
+                exprTokens[1].kind == TokenKind.LPAREN &&
+                exprTokens[3].kind == TokenKind.RPAREN
+            ) {
+                literalType(exprTokens[2])?.let { return KotlinTypeRef("StateFlow", listOf(it)) }
+            }
             // Inferred from single identifier argument `MutableStateFlow(initialState)`
             if (head.text == "MutableStateFlow" &&
                 exprTokens.size >= 4 &&
@@ -575,6 +589,21 @@ private class SingleFileFlowParser(private val tokens: List<Token>) {
         }
 
         return null
+    }
+
+    private fun literalType(token: Token): KotlinTypeRef? = when {
+        token.kind == TokenKind.STRING -> KotlinTypeRef("String")
+        token.kind == TokenKind.IDENTIFIER && (token.text == "true" || token.text == "false") -> KotlinTypeRef("Boolean")
+        token.kind == TokenKind.LITERAL && token.text.firstOrNull()?.isDigit() == true -> {
+            val t = token.text.lowercase()
+            when {
+                t.endsWith("l") -> KotlinTypeRef("Long")
+                t.endsWith("f") && !t.startsWith("0x") -> KotlinTypeRef("Float")
+                '.' in t || 'e' in t && !t.startsWith("0x") -> KotlinTypeRef("Double")
+                else -> KotlinTypeRef("Int")
+            }
+        }
+        else -> null
     }
 
     private fun asFlowType(typeRef: KotlinTypeRef): Pair<FlowKind, KotlinTypeRef>? {

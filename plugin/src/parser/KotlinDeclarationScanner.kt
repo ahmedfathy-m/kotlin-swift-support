@@ -1,6 +1,7 @@
 package com.fathy.kotlinswiftsupport.parser
 
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
+import com.fathy.kotlinswiftsupport.model.SealedFunctionParam
 import com.fathy.kotlinswiftsupport.model.Visibility
 
 internal data class ScannedSource(
@@ -19,7 +20,32 @@ internal data class ScannedProperty(
     val isLateinit: Boolean = false,
     /** Delegate expression head for `val x by lazy { ... }` (`"lazy"`), or null when not delegated. */
     val delegate: String? = null,
+    /** `var` whose setter is `private` / `internal` / `protected` (read-only outside the type). */
+    val hasRestrictedSetter: Boolean = false,
 )
+
+/** A member function header (body skipped). */
+internal data class ScannedFunction(
+    val name: String,
+    val params: List<SealedFunctionParam>,
+    /** `null` when the return type is omitted (`Unit` or an expression body). */
+    val returnType: KotlinTypeRef?,
+    val modifiers: Set<String>,
+    val annotations: List<String>,
+    val isGeneric: Boolean,
+    val hasVararg: Boolean,
+    /** Expression body (`= ...`) without an explicit return type: the type is inferred, not known. */
+    val hasInferredReturnType: Boolean,
+    val line: Int,
+) {
+    val visibility: Visibility
+        get() = when {
+            "private" in modifiers -> Visibility.PRIVATE
+            "internal" in modifiers -> Visibility.INTERNAL
+            "protected" in modifiers -> Visibility.PROTECTED
+            else -> Visibility.PUBLIC
+        }
+}
 
 internal data class ScannedTypeDecl(
     val simpleName: String,
@@ -39,6 +65,13 @@ internal data class ScannedTypeDecl(
     val imports: Map<String, String>,
     val sourcePath: String,
     val line: Int,
+    /** Member function headers declared in the body. */
+    val functions: List<ScannedFunction> = emptyList(),
+    /** Primary constructor parameters (with raw default expressions), or `null` without a primary constructor. */
+    val primaryConstructorParams: List<SealedFunctionParam>? = null,
+    val primaryConstructorVisibility: Visibility = Visibility.PUBLIC,
+    val primaryConstructorHasVararg: Boolean = false,
+    val hasSecondaryConstructors: Boolean = false,
 ) {
     val relativeQualifiedName: String
         get() = (enclosingNames + simpleName).joinToString(".")
@@ -127,6 +160,7 @@ internal class KotlinDeclarationScanner(
     private var packageName = ""
     private val imports = mutableMapOf<String, String>()
     private val decls = mutableListOf<ScannedTypeDecl>()
+    private var restrictedSetterSeen = false
 
     fun parseFile(): List<ScannedTypeDecl> {
         while (!isAtEnd()) {
@@ -266,10 +300,15 @@ internal class KotlinDeclarationScanner(
 
         val typeParameters = if (current().kind == TokenKind.LT) parseTypeParameterNames() else emptyList()
         val properties = mutableListOf<ScannedProperty>()
+        val functions = mutableListOf<ScannedFunction>()
         var hasNonPropertyIdParam = false
+        var ctor: PrimaryConstructor? = null
+        var hasSecondaryConstructors = false
 
         if (!isInterface && !isObject) {
-            hasNonPropertyIdParam = parsePrimaryConstructorProps(properties)
+            val result = parsePrimaryConstructorProps(properties)
+            hasNonPropertyIdParam = result.first
+            ctor = result.second
         }
 
         val supertypeNames = mutableListOf<String>()
@@ -339,8 +378,19 @@ internal class KotlinDeclarationScanner(
                     checkIdentifier("val") || checkIdentifier("var") -> {
                         parseBodyProperty(memberMods, properties)
                     }
-                    checkIdentifier("fun") || checkIdentifier("init") ||
-                        checkIdentifier("constructor") || checkIdentifier("typealias") -> {
+                    checkIdentifier("fun") -> {
+                        val funStart = idx
+                        advance() // fun
+                        readFunctionHeader(memberAnns, memberMods, memberLine)?.let { functions += it }
+                        // Skip exactly as before, from just after `fun`.
+                        idx = funStart
+                        skipNonTypeDeclaration()
+                    }
+                    checkIdentifier("constructor") -> {
+                        hasSecondaryConstructors = true
+                        skipNonTypeDeclaration()
+                    }
+                    checkIdentifier("init") || checkIdentifier("typealias") -> {
                         skipNonTypeDeclaration()
                     }
                     else -> {
@@ -369,7 +419,112 @@ internal class KotlinDeclarationScanner(
             imports = imports.toMap(),
             sourcePath = sourcePath,
             line = declLine,
+            functions = functions,
+            primaryConstructorParams = ctor?.params,
+            primaryConstructorVisibility = ctor?.visibility ?: Visibility.PUBLIC,
+            primaryConstructorHasVararg = ctor?.hasVararg ?: false,
+            hasSecondaryConstructors = hasSecondaryConstructors,
         )
+    }
+
+    private data class PrimaryConstructor(
+        val params: List<SealedFunctionParam>,
+        val visibility: Visibility,
+        val hasVararg: Boolean,
+    )
+
+    /** Reads `name(params): ReturnType` after `fun`; returns `null` for extension / unparseable functions. */
+    private fun readFunctionHeader(annotations: List<String>, modifiers: Set<String>, line: Int): ScannedFunction? {
+        val isGeneric = current().kind == TokenKind.LT
+        if (isGeneric) skipBalanced(TokenKind.LT, TokenKind.GT)
+        if (current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT) return null
+        val name = current().text
+        val fnLine = if (line > 0) line else current().line
+        advance()
+        if (current().kind != TokenKind.LPAREN) return null
+        val (params, hasVararg) = readParamList()
+        val returnType = if (current().kind == TokenKind.COLON) {
+            advance()
+            parseTypeRef()
+        } else {
+            null
+        }
+        return ScannedFunction(
+            name = name,
+            params = params,
+            returnType = returnType,
+            modifiers = modifiers,
+            annotations = annotations,
+            isGeneric = isGeneric,
+            hasVararg = hasVararg,
+            hasInferredReturnType = returnType == null && current().kind == TokenKind.EQUALS,
+            line = fnLine,
+        )
+    }
+
+    /** Reads `(name: Type = default, ...)` starting at `(`; untyped parameters are dropped. */
+    private fun readParamList(): Pair<List<SealedFunctionParam>, Boolean> {
+        advance() // (
+        val params = mutableListOf<SealedFunctionParam>()
+        var hasVararg = false
+        while (!isAtEnd() && current().kind != TokenKind.RPAREN) {
+            skipAnnotationsOnly()
+            while (current().kind == TokenKind.IDENTIFIER && current().text in PARAM_MODIFIERS) {
+                if (current().text == "vararg") hasVararg = true
+                advance()
+            }
+            if (checkIdentifier("val") || checkIdentifier("var")) advance()
+            if (current().kind != TokenKind.IDENTIFIER) {
+                skipToNextParamOrEnd()
+                continue
+            }
+            val paramName = current().text
+            advance()
+            val type = if (current().kind == TokenKind.COLON) {
+                advance()
+                parseTypeRef()
+            } else {
+                null
+            }
+            val defaultExpr = if (current().kind == TokenKind.EQUALS) {
+                advance()
+                readDefaultValueExpression()
+            } else {
+                null
+            }
+            if (type != null) params += SealedFunctionParam(name = paramName, type = type, rawDefaultExpr = defaultExpr)
+            if (current().kind != TokenKind.COMMA && current().kind != TokenKind.RPAREN) skipToNextParamOrEnd()
+            if (current().kind == TokenKind.COMMA) advance()
+        }
+        if (current().kind == TokenKind.RPAREN) advance()
+        return params to hasVararg
+    }
+
+    private fun readDefaultValueExpression(): String {
+        val parts = mutableListOf<String>()
+        var depth = 0
+        while (!isAtEnd()) {
+            val tok = current()
+            if (depth == 0 && (tok.kind == TokenKind.COMMA || tok.kind == TokenKind.RPAREN)) break
+            when (tok.kind) {
+                TokenKind.LPAREN, TokenKind.LBRACKET, TokenKind.LBRACE -> depth++
+                TokenKind.RPAREN, TokenKind.RBRACKET, TokenKind.RBRACE -> depth--
+                else -> {}
+            }
+            parts += tok.text
+            advance()
+        }
+        return buildString {
+            for ((i, tok) in parts.withIndex()) {
+                if (i > 0) {
+                    val prev = parts[i - 1]
+                    val noSpaceBefore = tok in setOf(".", "(", ")", "[", "]", ",", ":", "?")
+                    val noSpaceAfter = prev in setOf(".", "(", "[", ":", "-", "!")
+                    if (!noSpaceBefore && !noSpaceAfter) append(' ')
+                }
+                append(tok)
+            }
+        }.trim()
     }
 
     private fun skipEnumEntriesUntilSemicolon() {
@@ -384,22 +539,29 @@ internal class KotlinDeclarationScanner(
         }
     }
 
-    private fun parsePrimaryConstructorProps(properties: MutableList<ScannedProperty>): Boolean {
+    private fun parsePrimaryConstructorProps(properties: MutableList<ScannedProperty>): Pair<Boolean, PrimaryConstructor?> {
         val savedIdx = idx
         skipAnnotationsOnly()
-        while (current().kind == TokenKind.IDENTIFIER && current().text in VISIBILITY_MODIFIERS) advance()
+        val ctorMods = mutableSetOf<String>()
+        while (current().kind == TokenKind.IDENTIFIER && current().text in VISIBILITY_MODIFIERS) {
+            ctorMods += current().text
+            advance()
+        }
         if (checkIdentifier("constructor")) advance()
         if (current().kind != TokenKind.LPAREN) {
             idx = savedIdx
-            return false
+            return false to null
         }
 
         var hasNonPropertyIdParam = false
+        val ctorParams = mutableListOf<SealedFunctionParam>()
+        var hasVararg = false
         advance() // (
         while (!isAtEnd() && current().kind != TokenKind.RPAREN) {
             skipAnnotationsOnly()
             val mods = mutableSetOf<String>()
             while (current().kind == TokenKind.IDENTIFIER && current().text in PARAM_MODIFIERS) {
+                if (current().text == "vararg") hasVararg = true
                 mods += current().text
                 advance()
             }
@@ -422,10 +584,14 @@ internal class KotlinDeclarationScanner(
             } else {
                 null
             }
-            if (current().kind == TokenKind.EQUALS) {
+            val defaultExpr = if (current().kind == TokenKind.EQUALS) {
                 advance()
-                skipToNextParamOrEnd()
+                readDefaultValueExpression()
+            } else {
+                null
             }
+            if (current().kind != TokenKind.COMMA && current().kind != TokenKind.RPAREN) skipToNextParamOrEnd()
+            if (typeRef != null) ctorParams += SealedFunctionParam(name = propName, type = typeRef, rawDefaultExpr = defaultExpr)
             if (isProp) {
                 properties += ScannedProperty(
                     name = propName,
@@ -440,7 +606,7 @@ internal class KotlinDeclarationScanner(
             if (current().kind == TokenKind.COMMA) advance()
         }
         if (current().kind == TokenKind.RPAREN) advance()
-        return hasNonPropertyIdParam
+        return hasNonPropertyIdParam to PrimaryConstructor(ctorParams, visibilityOf(ctorMods), hasVararg)
     }
 
     private fun parseBodyProperty(
@@ -477,6 +643,7 @@ internal class KotlinDeclarationScanner(
                 typeRef = inferred.typeRef
             }
         }
+        restrictedSetterSeen = false
         skipRestOfProperty()
 
         properties += ScannedProperty(
@@ -488,6 +655,7 @@ internal class KotlinDeclarationScanner(
             isMutable = isMutable,
             isLateinit = "lateinit" in modifiers,
             delegate = delegate,
+            hasRestrictedSetter = restrictedSetterSeen,
         )
     }
 
@@ -721,6 +889,7 @@ internal class KotlinDeclarationScanner(
                 current().text in setOf("private", "internal", "protected") &&
                 peek(1).kind == TokenKind.IDENTIFIER && peek(1).text == "set"
             ) {
+                restrictedSetterSeen = true
                 advance()
                 advance()
                 if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)

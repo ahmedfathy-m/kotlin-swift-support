@@ -424,5 +424,6 @@ class IdentifiableGeneratorTest {
         override val kdoc: KDocSettings = object : KDocSettings {}
         override val suspendFunctions: SuspendFunctionsSettings = object : SuspendFunctionsSettings {}
         override val resultsAndThrows: ResultsAndThrowsSettings = object : ResultsAndThrowsSettings {}
+        override val observables: ObservablesSettings = object : ObservablesSettings {}
     }
 }

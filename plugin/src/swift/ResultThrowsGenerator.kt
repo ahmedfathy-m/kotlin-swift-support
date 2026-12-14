@@ -396,6 +396,93 @@ internal class ResultThrowsGenerator(
         return ResultThrowsClaims(functions = functions, properties = properties)
     }
 
+    /** Swift base name of the wrapper [generate] emits for [fn] (`@SwiftName`, ARC `do*` cleanup). */
+    internal fun swiftFunctionName(fn: ResultThrowsFunctionDecl, owner: ResultThrowsOwner): String {
+        val allowStripDoPrefix = stripDoPrefix && !isExcluded(owner, cleanNamingExcludes)
+        val raw = when {
+            fn.swiftName != null -> fn.swiftName.baseName
+            allowStripDoPrefix && fn.name != "init" -> fn.name
+            else -> KotlinObjCNaming.objcMethodName(fn.name)
+        }
+        return KotlinObjCNaming.escapeSwiftIdentifier(raw)
+    }
+
+    /**
+     * The effects and return clause of the wrapper [generate] emits for [fn], e.g.
+     * `-> Result<Int, any Error>`, `throws(CheckoutError) -> Int`, or `throws`.
+     */
+    internal fun swiftEffectsAndReturn(
+        fn: ResultThrowsFunctionDecl,
+        owner: ResultThrowsOwner,
+        scanResult: ResultThrowsScanResult,
+        interfaceNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+    ): String {
+        fun map(t: KotlinTypeRef, generic: Boolean) = KotlinObjCNaming.mapTypeToSwift(
+            typeRef = t,
+            parentTypeParamNames = emptySet(),
+            interfaceNames = interfaceNames,
+            hiddenSealedEnumMap = hiddenSealedEnumMap,
+            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+            insideSwiftGeneric = generic,
+            bitSize = bitSize,
+            unboxPrimitives = refinePrimitives,
+            foundationConfig = ownerFoundationConfig(owner),
+            renamedTypeMap = renamedTypeMap,
+            valueClassMap = valueClassMap,
+        )
+        val ret = fn.successType?.let { " -> ${map(it, false)}" } ?: ""
+        return when (fn.kind) {
+            ResultThrowsKind.KOTLIN_RESULT -> "-> Result<${fn.successType?.let { map(it, true) } ?: "Void"}, any Error>"
+            ResultThrowsKind.EITHER -> "throws(${map(fn.failureType!!, false)})$ret"
+            ResultThrowsKind.THROWS_SINGLE -> {
+                val ex = resolveSingleThrowsSwiftType(
+                    rawEx = fn.throwsTypes.single(),
+                    owner = owner,
+                    scanResult = scanResult,
+                    interfaceNames = interfaceNames,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassMap = valueClassMap,
+                )
+                "throws($ex)$ret"
+            }
+            ResultThrowsKind.THROWS_MULTI -> "throws$ret"
+        }.trim()
+    }
+
+    /** Swift type of the `Result` property [generate] emits for [prop]. */
+    internal fun swiftPropertyType(
+        prop: ResultPropertyDecl,
+        owner: ResultThrowsOwner,
+        interfaceNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+    ): String {
+        val value = prop.successType?.let {
+            KotlinObjCNaming.mapTypeToSwift(
+                typeRef = it,
+                parentTypeParamNames = emptySet(),
+                interfaceNames = interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                insideSwiftGeneric = true,
+                bitSize = bitSize,
+                unboxPrimitives = refinePrimitives,
+                foundationConfig = ownerFoundationConfig(owner),
+                renamedTypeMap = renamedTypeMap,
+                valueClassMap = valueClassMap,
+            )
+        } ?: "Void"
+        return "Result<$value, any Error>"
+    }
+
     private fun eligibleOwners(
         scanResult: ResultThrowsScanResult,
         valueClassMap: Map<String, BridgedValueClassSpec>,

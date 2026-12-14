@@ -121,6 +121,47 @@ Kotlin/Native exports `kotlin.Result<T>` (a `value class`) as `Any?`, `@Throws` 
 - **`Either` detection:** Each `eitherTypes` entry matching a scanned 2-type-parameter sealed hierarchy is destructured via its auto-detected left/right subtypes; external names fall back to Arrow's `arrow.core.Either.Left` / `.Right` (`.value`). `Either`s whose failure type can't conform to `Error` (e.g. `Either<String, T>`) keep their standard export.
 - **No double wrapping:** Bridged declarations are excluded from refined members, Kotlin `enum` / `value class` forwarding, and top-level bridging, and their raw Objective-C selectors (including `...AndReturnError:` / `...error:` variants) are hidden in API Notes. Full type refinement, default arguments, `@SwiftName`, ARC `do*` cleanup, and DocC docs apply.
 
+### `@Observable` Classes -> `@MainActor @Observable` Swift Classes (`observables`)
+Classic MVVM ViewModels that expose several `StateFlow`s (`articles`, `isLoading`, `errorMessage`, ...) instead of one `ViewState` normally need a hand-written Swift `@Observable` wrapper each. Annotate the Kotlin class with `@Observable` (name configurable via `annotationName`; declare `annotation class Observable` in your shared module) and `KotlinObservables.swift` provides it:
+
+```kotlin
+@Observable
+class ArticleListViewModel(val pageSize: Int = 3) : AutoCloseable {
+    val articles: StateFlow<List<ArticleSummary>>
+    val isLoading: StateFlow<Boolean>
+    val query = MutableStateFlow("")
+    val events: SharedFlow<ArticleListEvent>
+    fun refresh()
+    suspend fun bookmark(id: EventID): Boolean
+    override fun close()
+}
+```
+
+```swift
+@MainActor @Observable
+public final class ArticleListViewModel {
+    public private(set) var articles: [ArticleSummary]
+    public private(set) var isLoading: Bool
+    public var query: String                       // two-way: writes MutableStateFlow.value
+    public var events: KotlinSharedFlow<ArticleListEvent> { get }
+    public let kotlinObject: __ArticleListViewModel
+    public init(_ kotlinObject: __ArticleListViewModel)
+    public convenience init(pageSize: Int32 = 3)
+    public func refresh()
+    public func bookmark(id: EventID, isolation: isolated (any Actor)? = #isolation) async throws -> Bool
+}
+
+// SwiftUI
+@State private var viewModel = ArticleListViewModel()
+TextField("Search", text: $viewModel.query)
+```
+
+- **Same name, always:** The Swift class takes the Kotlin class's name (or its `@SwiftName`); the Kotlin class is hidden as `__Name` via API Notes and stays reachable through `kotlinObject` for passing back into Kotlin APIs.
+- **Tracked state:** Every public `StateFlow` (declared or inherited from a scanned base class) becomes a `public private(set) var`, seeded synchronously from `StateFlow.value` (no initial-render flash) and updated by `@MainActor` collector tasks that hold the object weakly. Public `MutableStateFlow`s become two-way `public var`s whose setter calls Kotlin `setValue(_:)` (echoes of equal values are skipped).
+- **Forwarding:** `SharedFlow` / `Flow` properties and Flow-returning functions pass through untracked (collect them with `.collect(viewModel.events)`). Plain properties (get/set), functions, `suspend` functions (cancellable `async throws`), and `Result` / `Either` / `@Throws` functions forward to the refined API of the other features, with defaults, ARC `do*` cleanup, `@SwiftName`, and DocC.
+- **Lifecycle:** `deinit` cancels the collectors and calls `close()` when the class implements `AutoCloseable` (`close()` is not forwarded). A public primary constructor becomes a `convenience init`.
+- **Validation (both `generateSwift` modes):** The annotated type must be a public, non-generic, non-abstract class (not an interface, object, enum, sealed, or value class). Requires `flows.enabled`.
+
 ## Configuration
 
 Register in `project.yaml`:
@@ -195,6 +236,10 @@ plugins:
       enabled: true
       eitherTypes: [Either]          # simple or fully-qualified names (e.g. arrow.core.Either)
       suspendEitherStyle: result     # result | typedThrows
+      exclude: []
+    observables:
+      enabled: true
+      annotationName: Observable     # simple or fully-qualified
       exclude: []
 ```
 
