@@ -26,10 +26,9 @@
 
 ### Shared Multi-Module SDKs & Large Teams
 
-#### 2.6 Package-to-Namespace Grouping
-- **Problem:** Objective-C flattens every Kotlin package into a single global namespace, causing collision suffixes (`Post`, `Post_`, `Post__`) across modules.
-- **Proposed design:** Group Kotlin packages into Swift caseless `enum` namespaces (e.g. `Ticketing.Order`, `Auth.Session`) via Clang API Notes and Swift `typealias`es.
-
-#### 2.7 Kotlin Interface Default Method Bridging
-- **Problem:** When Swift classes conform to a Kotlin `interface` (e.g., SDK delegates/callbacks), Kotlin's default method implementations are lost in Objective-C protocols.
-- **Proposed design:** Forward Kotlin `DefaultImpls` into Swift protocol extensions to restore default implementations for Swift conformers.
+#### 2.7 Kotlin Interface Default Method Bridging (on hold)
+- **Problem:** When Swift classes conform to a Kotlin `interface` (e.g., SDK delegates/callbacks), Kotlin's default method implementations are lost: Kotlin/Native exports every interface member as a required Objective-C protocol method.
+- **Constraint:** Swift protocol extensions can't supply them: a non-`@objc` extension method does not satisfy an `@objc` protocol requirement (verified with `swiftc`), so the originally proposed "forward `DefaultImpls` into Swift protocol extensions" design is not viable.
+- **Candidate designs:**
+  - **Swift mirror protocol:** hide the Objective-C protocol as `__Name`, generate a same-named pure-Swift `protocol Name: AnyObject` (abstract members required at compile time, default members implemented in a protocol extension that runs the Kotlin default body via a generated Kotlin `super<Name>` caller), and convert at every bridged API with generated adapters. Any class (e.g. a `UIViewController`) can conform.
+  - **Kotlin open base class:** generate `open class NameDefaults : Name` that Swift subclasses, overriding only what it needs. Simple, but forces subclassing and only catches missing abstract members at runtime.
