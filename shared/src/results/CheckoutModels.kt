@@ -1,5 +1,6 @@
 package com.fathy.showcase.results
 
+import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
 import com.fathy.showcase.annotations.Immutable
 import kotlinx.coroutines.delay
 
@@ -19,6 +20,7 @@ sealed class Either<out L, out R> {
 
 /** Exhaustive checkout domain failures, bridged to a Swift `enum` conforming to `Error`. */
 @Immutable
+@SwiftEnumRepresentable
 sealed interface CheckoutError {
     /** The coupon code is unknown. */
     data class InvalidCoupon(val code: String) : CheckoutError

@@ -13,6 +13,10 @@ plugins:
     enabled: true
     generateSwift: true
     platformBitSize: 64
+    sealedEnums:
+      emitAnnotation: false
+    observables:
+      emitAnnotation: false
     combine:
       enabled: true   # opt-in: Kotlin Flow → Combine AnyPublisher
     sourceModules:

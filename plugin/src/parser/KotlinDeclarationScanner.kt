@@ -57,12 +57,17 @@ internal data class ScannedTypeDecl(
     val modifiers: Set<String>,
     val annotations: List<String>,
     val typeParameters: List<String>,
+    /** Upper bounds per declared type parameter (from inline `<T : Bound>` and `where T : Bound`). */
+    val typeParameterBounds: Map<String, List<KotlinTypeRef>> = emptyMap(),
     val supertypeNames: List<String>,
+    /** Parsed supertypes including generic type arguments (e.g. `BaseViewModel<State, Event, Effect>`). */
+    val supertypes: List<KotlinTypeRef> = emptyList(),
     /** Supertypes written as constructor calls (`: Base()`), i.e. classes rather than interfaces. */
     val supertypesWithConstructorCall: Set<String> = emptySet(),
     val properties: List<ScannedProperty>,
     val hasNonPropertyIdParam: Boolean,
     val imports: Map<String, String>,
+    val wildcardImports: Set<String> = emptySet(),
     val sourcePath: String,
     val line: Int,
     /** Member function headers declared in the body. */
@@ -116,8 +121,10 @@ internal fun ScannedTypeDecl.hasAnnotation(annotationName: String): Boolean {
             resolved != null && resolved.substringAfterLast('.') == expectedSimple
         } else {
             val resolved = imports[raw]
+            val targetPkg = annotationName.substringBeforeLast('.')
             resolved == annotationName ||
-                (packageName.isNotEmpty() && "$packageName.$raw" == annotationName)
+                (packageName.isNotEmpty() && "$packageName.$raw" == annotationName) ||
+                (resolved == null && raw == expectedSimple && targetPkg in wildcardImports)
         }
     }
 }
@@ -168,6 +175,7 @@ internal class KotlinDeclarationScanner(
     private var idx = 0
     private var packageName = ""
     private val imports = mutableMapOf<String, String>()
+    private val wildcardImports = mutableSetOf<String>()
     private val decls = mutableListOf<ScannedTypeDecl>()
     private var restrictedSetterSeen = false
 
@@ -230,6 +238,8 @@ internal class KotlinDeclarationScanner(
             val fq = parts.joinToString(".")
             val key = alias ?: parts.last()
             imports[key] = fq
+        } else if (parts.size >= 2 && parts.last() == "*") {
+            wildcardImports += parts.dropLast(1).joinToString(".")
         }
     }
 
@@ -308,7 +318,8 @@ internal class KotlinDeclarationScanner(
             return
         }
 
-        val typeParameters = if (current().kind == TokenKind.LT) parseTypeParameterNames() else emptyList()
+        val typeParamBounds = if (current().kind == TokenKind.LT) parseTypeParametersWithBounds() else linkedMapOf()
+        val typeParameters = typeParamBounds.keys.toList()
         val properties = mutableListOf<ScannedProperty>()
         val functions = mutableListOf<ScannedFunction>()
         var hasNonPropertyIdParam = false
@@ -322,17 +333,28 @@ internal class KotlinDeclarationScanner(
         }
 
         val supertypeNames = mutableListOf<String>()
+        val supertypeRefs = mutableListOf<KotlinTypeRef>()
         val supertypesWithConstructorCall = mutableSetOf<String>()
         if (current().kind == TokenKind.COLON) {
             advance()
-            parseSupertypeList(supertypeNames, supertypesWithConstructorCall)
+            parseSupertypeList(supertypeNames, supertypeRefs, supertypesWithConstructorCall)
         }
 
         if (checkIdentifier("where")) {
             advance()
             while (!isAtEnd() && current().kind != TokenKind.LBRACE && current().kind != TokenKind.RBRACE) {
                 if (isDeclarationStart()) break
-                advance()
+                if (current().kind == TokenKind.IDENTIFIER && peek(1).kind == TokenKind.COLON) {
+                    val paramName = current().text
+                    advance()
+                    advance() // :
+                    parseTypeRef()?.let { bound ->
+                        typeParamBounds.getOrPut(paramName) { mutableListOf() } += bound
+                    }
+                    if (current().kind == TokenKind.COMMA) advance()
+                } else {
+                    advance()
+                }
             }
         }
 
@@ -370,7 +392,7 @@ internal class KotlinDeclarationScanner(
                         enclosingAreNonGenericClasses = nestedNonGenericFlags,
                     )
                     checkIdentifier("object") -> {
-                        if (peek(1).kind == TokenKind.COLON || peek(1).kind == TokenKind.LBRACE) {
+                        if ("companion" !in memberMods && (peek(1).kind == TokenKind.COLON || peek(1).kind == TokenKind.LBRACE)) {
                             advance()
                             skipUntilBodyAndSkipBody()
                         } else {
@@ -422,11 +444,14 @@ internal class KotlinDeclarationScanner(
             modifiers = modifiers,
             annotations = annotations,
             typeParameters = typeParameters,
+            typeParameterBounds = typeParamBounds.mapValues { it.value.toList() },
             supertypeNames = supertypeNames,
+            supertypes = supertypeRefs,
             supertypesWithConstructorCall = supertypesWithConstructorCall,
             properties = properties,
             hasNonPropertyIdParam = hasNonPropertyIdParam,
             imports = imports.toMap(),
+            wildcardImports = wildcardImports.toSet(),
             sourcePath = sourcePath,
             line = declLine,
             functions = functions,
@@ -798,6 +823,31 @@ internal class KotlinDeclarationScanner(
         }
     }
 
+    private fun parseTypeParametersWithBounds(): LinkedHashMap<String, MutableList<KotlinTypeRef>> {
+        advance() // <
+        val bounds = linkedMapOf<String, MutableList<KotlinTypeRef>>()
+        while (!isAtEnd() && current().kind != TokenKind.GT) {
+            skipAnnotationsOnly()
+            while (current().kind == TokenKind.IDENTIFIER && current().text in setOf("in", "out", "reified")) {
+                advance()
+            }
+            if (current().kind != TokenKind.IDENTIFIER) {
+                advance()
+                continue
+            }
+            val paramName = current().text
+            advance()
+            val paramBounds = bounds.getOrPut(paramName) { mutableListOf() }
+            if (current().kind == TokenKind.COLON) {
+                advance()
+                parseTypeRef()?.let { paramBounds += it }
+            }
+            if (current().kind == TokenKind.COMMA) advance() else break
+        }
+        if (current().kind == TokenKind.GT) advance()
+        return bounds
+    }
+
     private fun parseTypeParameterNames(): List<String> {
         advance() // <
         val names = mutableListOf<String>()
@@ -828,12 +878,17 @@ internal class KotlinDeclarationScanner(
         return names
     }
 
-    private fun parseSupertypeList(out: MutableList<String>, constructorCalls: MutableSet<String>) {
+    private fun parseSupertypeList(
+        out: MutableList<String>,
+        outRefs: MutableList<KotlinTypeRef>,
+        constructorCalls: MutableSet<String>,
+    ) {
         while (!isAtEnd()) {
             if (current().kind == TokenKind.LBRACE || current().kind == TokenKind.RBRACE || checkIdentifier("where")) break
             skipAnnotationsOnly()
             val ref = parseTypeRef() ?: break
             out += ref.name
+            outRefs += ref
             if (current().kind == TokenKind.LPAREN) {
                 constructorCalls += ref.name
                 skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
@@ -858,12 +913,9 @@ internal class KotlinDeclarationScanner(
             return KotlinTypeRef("*", isStarProjection = true)
         }
         if (current().kind == TokenKind.IDENTIFIER && (current().text == "out" || current().text == "in")) advance()
-        if (checkIdentifier("suspend")) advance()
+        val isSuspendFn = if (checkIdentifier("suspend")) { advance(); true } else false
         if (current().kind == TokenKind.LPAREN) {
-            skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
-            if (current().kind == TokenKind.ARROW) { advance(); parseTypeRef() }
-            val nullable = if (current().kind == TokenKind.QUESTION) { advance(); true } else false
-            return KotlinTypeRef("Function", isNullable = nullable)
+            return parseFunctionOrParenthesizedTypeRef(isSuspendFn)
         }
         if (current().kind != TokenKind.IDENTIFIER) return null
 
@@ -896,6 +948,47 @@ internal class KotlinDeclarationScanner(
             return KotlinTypeRef("Function", isNullable = nullable)
         }
         return KotlinTypeRef(parts.joinToString("."), args, nullable)
+    }
+
+    private fun parseFunctionOrParenthesizedTypeRef(isSuspendFn: Boolean): KotlinTypeRef {
+        advance() // (
+        val paramTypes = mutableListOf<KotlinTypeRef>()
+        var allParsed = true
+        while (!isAtEnd() && current().kind != TokenKind.RPAREN) {
+            skipAnnotationsOnly()
+            // Optional parameter name in function type: `(state: State) -> Boolean`.
+            if (current().kind == TokenKind.IDENTIFIER && peek(1).kind == TokenKind.COLON) {
+                advance()
+                advance()
+            }
+            val paramType = parseTypeRef()
+            if (paramType != null) {
+                paramTypes += paramType
+            } else {
+                allParsed = false
+                skipToNextParamOrEnd()
+            }
+            if (current().kind == TokenKind.COMMA) advance()
+        }
+        if (current().kind == TokenKind.RPAREN) advance()
+
+        if (current().kind == TokenKind.ARROW) {
+            advance() // ->
+            val returnType = parseTypeRef()
+            if (!isSuspendFn && allParsed && returnType != null) {
+                return KotlinTypeRef("Function", typeArguments = paramTypes + returnType, isNullable = false)
+            }
+            return KotlinTypeRef("Function", isNullable = false)
+        }
+
+        val nullable = if (current().kind == TokenKind.QUESTION) { advance(); true } else false
+        if (paramTypes.size == 1 && paramTypes[0].isTypedFunctionType && !isSuspendFn) {
+            return paramTypes[0].copy(isNullable = paramTypes[0].isNullable || nullable)
+        }
+        if (paramTypes.size == 1 && !paramTypes[0].isFunctionType) {
+            return paramTypes[0].copy(isNullable = paramTypes[0].isNullable || nullable)
+        }
+        return KotlinTypeRef("Function", isNullable = nullable)
     }
 
     private fun skipRestOfProperty() {

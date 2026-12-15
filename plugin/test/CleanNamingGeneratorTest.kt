@@ -166,6 +166,7 @@ class CleanNamingGeneratorTest {
             }
 
             @SwiftName("PricingState")
+            @SwiftEnumRepresentable
             sealed interface CalculationResult {
                 data object Idle : CalculationResult
                 data class Ready(val total: Long) : CalculationResult

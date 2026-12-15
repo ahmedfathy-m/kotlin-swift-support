@@ -19,7 +19,6 @@ internal class IdentifiableParser {
         annotationName: String = "Identifiable",
         exclude: Set<String> = emptySet(),
         hiddenSealedNames: Set<String> = emptySet(),
-        hideSealedTypes: Boolean = true,
         requireResolvedSupertypes: Boolean = true,
     ): IdentifiableParseResult {
         val allDecls = mutableListOf<ScannedTypeDecl>()
@@ -50,7 +49,7 @@ internal class IdentifiableParser {
                 continue
             }
 
-            val validationError = validateDeclarationKind(decl, hideSealedTypes)
+            val validationError = validateDeclarationKind(decl, hiddenSealedNames)
             if (validationError != null) {
                 errors += IdentifiableValidationError(
                     sourcePath = decl.sourcePath,
@@ -120,7 +119,7 @@ internal class IdentifiableParser {
         )
     }
 
-    private fun validateDeclarationKind(decl: ScannedTypeDecl, hideSealedTypes: Boolean): String? = when {
+    private fun validateDeclarationKind(decl: ScannedTypeDecl, hiddenSealedNames: Set<String>): String? = when {
         decl.visibility != Visibility.PUBLIC ->
             "type must be public to conform to Swift Identifiable (found: ${decl.visibility.name.lowercase()})"
         decl.isCompanion ->
@@ -130,9 +129,12 @@ internal class IdentifiableParser {
         decl.isValueOrInline ->
             "value/inline classes are not exported as Objective-C classes and cannot conform to Swift Identifiable"
         decl.isInterface && !decl.isSealed ->
-            "Kotlin interfaces bridge as Swift protocols and cannot conform to Swift Identifiable; annotate concrete classes or a sealed interface instead"
-        decl.isInterface && decl.isSealed && !hideSealedTypes ->
-            "sealed interfaces require sealedEnums.hideKotlinTypes = true to conform to Swift Identifiable"
+            "Kotlin interfaces bridge as Swift protocols and cannot conform to Swift Identifiable; annotate concrete classes or a @SwiftEnumRepresentable sealed interface instead"
+        decl.isInterface && decl.isSealed &&
+            decl.fqName !in hiddenSealedNames &&
+            decl.relativeQualifiedName !in hiddenSealedNames &&
+            decl.simpleName !in hiddenSealedNames ->
+            "sealed interfaces require @SwiftEnumRepresentable to conform to Swift Identifiable"
         else -> null
     }
 

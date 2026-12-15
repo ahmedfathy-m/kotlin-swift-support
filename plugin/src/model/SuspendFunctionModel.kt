@@ -16,6 +16,13 @@ data class SuspendFunctionDecl(
     val returnType: KotlinTypeRef?,
     val isOverride: Boolean = false,
     val swiftName: ParsedSwiftFunctionName? = null,
+    /** Original declaring generic supertype FQ name when inherited and specialized onto a concrete subclass. */
+    val declaringOwnerFqName: String? = null,
+    /** Exported Obj-C name suffix of [declaringOwnerFqName] (without prefix), for hiding the base Obj-C method. */
+    val declaringOwnerObjcSuffix: String? = null,
+    val declaringOwnerIsInterface: Boolean = false,
+    /** Non-null when this declaration comes from a top-level Kotlin `suspend` extension function in this package. */
+    val extensionPackageName: String? = null,
 )
 
 data class SuspendFunctionOwner(

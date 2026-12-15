@@ -146,11 +146,13 @@ class ResultThrowsGeneratorTest {
 
             annotation class SwiftName(val value: String)
 
+            @SwiftEnumRepresentable
             sealed class Either<out L, out R> {
                 data class Left<out L>(val value: L) : Either<L, Nothing>()
                 data class Right<out R>(val value: R) : Either<Nothing, R>()
             }
 
+            @SwiftEnumRepresentable
             sealed interface PaymentError {
                 data object InsufficientFunds : PaymentError
                 data class Declined(val reason: String) : PaymentError

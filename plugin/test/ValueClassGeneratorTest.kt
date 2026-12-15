@@ -60,6 +60,7 @@ class ValueClassGeneratorTest {
                 @JvmInline
                 value class RawTag(val label: String)
 
+                @SwiftEnumRepresentable
                 sealed interface LoadingState<out T> {
                     data object Idle : LoadingState<Nothing>
                     data class Loaded<T>(val value: T) : LoadingState<T>
@@ -80,6 +81,7 @@ class ValueClassGeneratorTest {
                     val lastSeat: LoadingState<SeatCode> = LoadingState.Idle,
                 )
 
+                @SwiftEnumRepresentable
                 sealed interface TicketAction {
                     data class SelectSeat(val seat: SeatCode, val price: MoneyEGP?) : TicketAction
                 }
@@ -112,8 +114,10 @@ class ValueClassGeneratorTest {
             // Kotlin bridge file
             val kotlinBridge = kotlinGenDir.resolve("KotlinSwiftValueClassBridge.kt").readText()
             assertContains(kotlinBridge, "object KotlinSwiftValueClassBridge")
-            assertContains(kotlinBridge, "fun unboxEventID(boxed: Any?): Long?")
-            assertContains(kotlinBridge, "fun unboxEventIDNonNull(boxed: Any): Long")
+            assertContains(kotlinBridge, "fun unboxEventID(boxed: Any?): Long? = when (boxed) {")
+            assertContains(kotlinBridge, "is com.example.tickets.SeatCode -> boxed.code")
+            assertContains(kotlinBridge, "is String -> boxed")
+            assertContains(kotlinBridge, "fun unboxEventIDNonNull(boxed: Any): Long = when (boxed) {")
             assertContains(kotlinBridge, "fun boxEventID(raw: Long): Any")
             assertContains(kotlinBridge, "fun vcSeatCode_section(vcReceiver_: String): String")
             assertContains(kotlinBridge, "fun vcSeatCode_isFrontRow(vcReceiver_: String): Boolean")
@@ -144,7 +148,9 @@ class ValueClassGeneratorTest {
             assertContains(defaultsSwift, "id: EventID? = nil")
             assertContains(defaultsSwift, "discount: MoneyEGP?? = .none")
             assertContains(defaultsSwift, "id: Int64(_id.rawValue)")
+            assertContains(defaultsSwift, "seat: _seat.rawValue")
             assertContains(defaultsSwift, "discount: _discount.map { KotlinSwiftValueClassBridge.shared.boxMoneyEGP(raw: Int64(\$0.rawValue)) }")
+            assertContains(defaultsSwift, "extraSeats: _extraSeats.map { KotlinSwiftValueClassBridge.shared.boxSeatCode(raw: \$0.rawValue) }")
             assertContains(defaultsSwift, "KotlinSwiftValueClassBridge.shared.boxRawTag(raw: \$0.rawValue) as! AnyHashable")
 
             // Identifiable conformance uses EventID as ID

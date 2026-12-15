@@ -30,6 +30,7 @@ data class SealedMemberOwner(
     val typeParameters: List<String> = emptyList(),
     val properties: List<SealedMemberProperty>,
     val functions: List<SealedMemberFunction>,
+    val enclosingAreNonGenericClasses: List<Boolean> = emptyList(),
 ) {
     val relativeQualifiedName: String
         get() = (enclosingNames + simpleName).joinToString(".")

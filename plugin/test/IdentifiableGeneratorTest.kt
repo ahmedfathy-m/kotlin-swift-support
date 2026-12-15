@@ -58,6 +58,7 @@ class IdentifiableGeneratorTest {
                 }
 
                 @Identifiable
+                @SwiftEnumRepresentable
                 sealed interface FeedItem {
                     val id: String
 
@@ -385,8 +386,6 @@ class IdentifiableGeneratorTest {
         override val generateSwift: Boolean = generateSwift
         override val sealedEnums: SealedEnumsSettings = object : SealedEnumsSettings {
             override val enabled: Boolean = true
-            override val hideKotlinTypes: Boolean = true
-            override val enumSuffix: String = ""
             override val exclude: List<String> = emptyList()
         }
         override val enums: EnumsSettings = object : EnumsSettings {

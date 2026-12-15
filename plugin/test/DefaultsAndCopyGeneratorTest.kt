@@ -24,6 +24,7 @@ class DefaultsAndCopyGeneratorTest {
 
                 enum class TicketCategory { GENERAL_ADMISSION, VIP_BOX }
 
+                @SwiftEnumRepresentable
                 sealed interface LoadState {
                     data object Idle : LoadState
                     data class Ready(val count: Long) : LoadState
@@ -161,8 +162,6 @@ class DefaultsAndCopyGeneratorTest {
         override val generateSwift: Boolean = true
         override val sealedEnums: SealedEnumsSettings = object : SealedEnumsSettings {
             override val enabled: Boolean = true
-            override val hideKotlinTypes: Boolean = true
-            override val enumSuffix: String = ""
             override val exclude: List<String> = emptyList()
         }
         override val enums: EnumsSettings = object : EnumsSettings {

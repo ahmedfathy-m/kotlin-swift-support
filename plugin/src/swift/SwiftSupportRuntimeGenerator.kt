@@ -9,6 +9,7 @@ class SwiftSupportRuntimeGenerator {
         includeCastHelpers: Boolean,
         includeEnumProtocol: Boolean = false,
         includeStructProtocol: Boolean = false,
+        includeObservableProtocol: Boolean = false,
         bitSize: PlatformBitSize = PlatformBitSize.BITS_64,
         usedFoundationTypes: Set<FoundationTypeKind> = emptySet(),
         valueClasses: List<BridgedValueClassSpec> = emptyList(),
@@ -18,7 +19,7 @@ class SwiftSupportRuntimeGenerator {
         hiddenKotlinEnumMap: Map<String, String> = emptyMap(),
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
     ): GeneratedSwiftFile? {
-        if (!includeSealedProtocol && !includeCastHelpers && !includeEnumProtocol && !includeStructProtocol) return null
+        if (!includeSealedProtocol && !includeCastHelpers && !includeEnumProtocol && !includeStructProtocol && !includeObservableProtocol) return null
 
         val intFromNumber = when (bitSize) {
             PlatformBitSize.BITS_64 -> "Int(n.int64Value)"
@@ -75,6 +76,17 @@ class SwiftSupportRuntimeGenerator {
                 appendLine("}")
             }
 
+            if (includeObservableProtocol) {
+                appendLine()
+                appendLine("/// Internal bridge for generated `@Observable` Swift classes wrapping hidden Kotlin objects.")
+                appendLine("internal protocol _KotlinBridgedObservable {")
+                appendLine("    associatedtype KotlinObservableType: AnyObject")
+                appendLine()
+                appendLine("    nonisolated var kotlinValue: KotlinObservableType { get }")
+                appendLine("    nonisolated static func _fromKotlin(_ value: KotlinObservableType) -> Self")
+                appendLine("}")
+            }
+
             if (includeCastHelpers) {
                 if (includeSealedProtocol) {
                     appendLine()
@@ -95,6 +107,13 @@ class SwiftSupportRuntimeGenerator {
                     appendLine("@inline(__always)")
                     appendLine("private func _openStructFromKotlin<S: KotlinBridgedStruct>(_ type: S.Type, value: Any?) -> S {")
                     appendLine("    S._fromKotlin(_kotlinSwiftCast(value))")
+                    appendLine("}")
+                }
+                if (includeObservableProtocol) {
+                    appendLine()
+                    appendLine("@inline(__always)")
+                    appendLine("private func _openObservableFromKotlin<O: _KotlinBridgedObservable>(_ type: O.Type, value: Any?) -> O {")
+                    appendLine("    O._fromKotlin(_kotlinSwiftCast(value))")
                     appendLine("}")
                 }
 
@@ -181,6 +200,11 @@ class SwiftSupportRuntimeGenerator {
                     appendLine("        return _openStructFromKotlin(structType, value: value) as! T")
                     appendLine("    }")
                 }
+                if (includeObservableProtocol) {
+                    appendLine("    if let observableType = T.self as? any _KotlinBridgedObservable.Type {")
+                    appendLine("        return _openObservableFromKotlin(observableType, value: value) as! T")
+                    appendLine("    }")
+                }
                 appendLine("    if T.self == Void.self, value is KotlinUnit {")
                 appendLine("        return () as! T")
                 appendLine("    }")
@@ -232,6 +256,11 @@ class SwiftSupportRuntimeGenerator {
                 if (includeStructProtocol) {
                     appendLine("    if let structType = T.self as? any KotlinBridgedStruct.Type {")
                     appendLine("        return _openStructFromKotlin(structType, value: value) as? T")
+                    appendLine("    }")
+                }
+                if (includeObservableProtocol) {
+                    appendLine("    if let observableType = T.self as? any _KotlinBridgedObservable.Type {")
+                    appendLine("        return _openObservableFromKotlin(observableType, value: value) as? T")
                     appendLine("    }")
                 }
                 appendLine("    if T.self == Void.self {")
@@ -329,6 +358,11 @@ class SwiftSupportRuntimeGenerator {
                 if (includeStructProtocol) {
                     appendLine("    if let bridgedStruct = value as? any KotlinBridgedStruct {")
                     appendLine("        return bridgedStruct.kotlinValue")
+                    appendLine("    }")
+                }
+                if (includeObservableProtocol) {
+                    appendLine("    if let bridgedObservable = value as? any _KotlinBridgedObservable {")
+                    appendLine("        return bridgedObservable.kotlinValue")
                     appendLine("    }")
                 }
                 appendLine("    if value is Void {")

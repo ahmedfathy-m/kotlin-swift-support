@@ -323,7 +323,8 @@ internal class TopLevelGenerator(
             val customLabels = customName?.parameterLabels
             return params.mapIndexed { index, p ->
                 val pName = KotlinObjCNaming.escapeSwiftIdentifier(p.name)
-                val pType = mapType(p.type)
+                val escapingPrefix = if (p.type.isTypedFunctionType && !p.type.isNullable) "@escaping " else ""
+                val pType = "$escapingPrefix${mapType(p.type)}"
                 val defaultSuffix = translateDefault(p)?.let { " = $it" } ?: ""
                 val externalLabel = customLabels?.getOrNull(index)
                 when {

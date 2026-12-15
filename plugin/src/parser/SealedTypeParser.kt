@@ -4,11 +4,13 @@ import com.fathy.kotlinswiftsupport.model.KotlinConstructorParam
 import com.fathy.kotlinswiftsupport.model.KotlinProperty
 import com.fathy.kotlinswiftsupport.model.KotlinTypeParameter
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
+import com.fathy.kotlinswiftsupport.model.SealedEnumValidationError
 import com.fathy.kotlinswiftsupport.model.SealedHierarchy
 import com.fathy.kotlinswiftsupport.model.SealedKind
 import com.fathy.kotlinswiftsupport.model.SealedSubtype
 import com.fathy.kotlinswiftsupport.model.SubtypeKind
 import com.fathy.kotlinswiftsupport.model.Visibility
+import com.fathy.kotlinswiftsupport.swift.SealedEnumGenerator
 
 internal enum class ParsedDeclKind {
     CLASS,
@@ -33,6 +35,9 @@ internal data class ParsedTypeDecl(
     val constructorParams: List<KotlinConstructorParam>,
     val supertypes: List<KotlinTypeRef>,
     val imports: Map<String, String>, // alias or simple name -> fqName
+    val annotations: List<String> = emptyList(),
+    val sourcePath: String = "",
+    val line: Int = 0,
     val sourceOrder: Int,
 ) {
     val relativeQualifiedName: String
@@ -40,12 +45,31 @@ internal data class ParsedTypeDecl(
 
     val fqName: String
         get() = if (packageName.isEmpty()) relativeQualifiedName else "$packageName.$relativeQualifiedName"
+
+    fun hasSwiftEnumRepresentable(): Boolean = annotations.any { raw ->
+        val simple = raw.substringAfterLast('.')
+        if (raw == SealedEnumGenerator.ANNOTATION_FQ_NAME || simple == SealedEnumGenerator.ANNOTATION_NAME) {
+            return@any true
+        }
+        val first = raw.substringBefore('.')
+        val rest = raw.substringAfter('.', "")
+        val imported = imports[first]
+        if (imported != null) {
+            val resolved = if (rest.isEmpty()) imported else "$imported.$rest"
+            resolved == SealedEnumGenerator.ANNOTATION_FQ_NAME ||
+                resolved.substringAfterLast('.') == SealedEnumGenerator.ANNOTATION_NAME
+        } else {
+            false
+        }
+    }
 }
 
 data class ParsedCodebase(
     val hierarchies: List<SealedHierarchy>,
     /** Simple and relative names of all discovered Kotlin interfaces (exported as Obj-C protocols). */
     val interfaceNames: Set<String>,
+    /** Validation errors for invalid `@SwiftEnumRepresentable` usages. */
+    val errors: List<SealedEnumValidationError> = emptyList(),
 )
 
 class SealedTypeParser {
@@ -53,13 +77,21 @@ class SealedTypeParser {
     fun parseFiles(
         sources: List<String>,
         includeEmpty: Boolean = false,
+    ): ParsedCodebase = parseSources(
+        sources = sources.map { ScannedSource(path = "", content = it) },
+        includeEmpty = includeEmpty,
+    )
+
+    internal fun parseSources(
+        sources: List<ScannedSource>,
+        includeEmpty: Boolean = false,
     ): ParsedCodebase {
         val allDecls = mutableListOf<ParsedTypeDecl>()
         var orderCounter = 0
 
         for (source in sources) {
-            val tokens = KotlinLexer(source).tokenize()
-            val fileParser = SingleFileParser(tokens) { orderCounter++ }
+            val tokens = KotlinLexer(source.content).tokenize()
+            val fileParser = SingleFileParser(tokens, source.path) { orderCounter++ }
             allDecls += fileParser.parseFile()
         }
 
@@ -74,6 +106,29 @@ class SealedTypeParser {
                 )
             }
             .toSet()
+
+        val errors = mutableListOf<SealedEnumValidationError>()
+        for (decl in allDecls) {
+            if (!decl.hasSwiftEnumRepresentable()) continue
+            val reason = when {
+                decl.isCompanion -> "companion objects cannot be annotated with @${SealedEnumGenerator.ANNOTATION_NAME}"
+                decl.isAnnotation -> "annotation classes cannot be annotated with @${SealedEnumGenerator.ANNOTATION_NAME}"
+                decl.isEnum -> "enum classes cannot be annotated with @${SealedEnumGenerator.ANNOTATION_NAME}"
+                decl.declKind == ParsedDeclKind.OBJECT -> "objects cannot be annotated with @${SealedEnumGenerator.ANNOTATION_NAME}"
+                !decl.isSealed -> "only sealed classes and sealed interfaces can be annotated with @${SealedEnumGenerator.ANNOTATION_NAME}"
+                decl.visibility != Visibility.PUBLIC ->
+                    "type must be public to be annotated with @${SealedEnumGenerator.ANNOTATION_NAME} (found: ${decl.visibility.name.lowercase()})"
+                else -> null
+            }
+            if (reason != null) {
+                errors += SealedEnumValidationError(
+                    sourcePath = decl.sourcePath,
+                    line = decl.line,
+                    typeName = decl.relativeQualifiedName,
+                    reason = reason,
+                )
+            }
+        }
 
         val declByFqName = allDecls.associateBy { it.fqName }
         val sealedDecls = allDecls.filter {
@@ -104,8 +159,23 @@ class SealedTypeParser {
         val hierarchies = sealedDecls
             .sortedBy { it.fqName }
             .mapNotNull { sealedDecl ->
+                val isRepresentable = sealedDecl.hasSwiftEnumRepresentable()
                 val rawSubtypes = subtypesByParent[sealedDecl.fqName].orEmpty()
-                if (!includeEmpty && rawSubtypes.isEmpty()) return@mapNotNull null
+                if (!isRepresentable && !includeEmpty && rawSubtypes.isEmpty()) return@mapNotNull null
+
+                if (isRepresentable) {
+                    for ((sub, _) in rawSubtypes) {
+                        if (sub.isSealed && !sub.hasSwiftEnumRepresentable()) {
+                            errors += SealedEnumValidationError(
+                                sourcePath = sub.sourcePath,
+                                line = sub.line,
+                                typeName = sub.relativeQualifiedName,
+                                reason = "nested sealed subtype of @${SealedEnumGenerator.ANNOTATION_NAME} " +
+                                    "'${sealedDecl.relativeQualifiedName}' must also be annotated with @${SealedEnumGenerator.ANNOTATION_NAME}",
+                            )
+                        }
+                    }
+                }
 
                 val subtypes = rawSubtypes
                     .sortedWith(compareBy({ it.first.enclosingNames != sealedDecl.enclosingNames + sealedDecl.simpleName }, { it.first.sourceOrder }))
@@ -142,12 +212,14 @@ class SealedTypeParser {
                     visibility = sealedDecl.visibility,
                     typeParameters = sealedDecl.typeParameters,
                     subtypes = subtypes,
+                    isSwiftEnumRepresentable = isRepresentable,
                 )
             }
 
         return ParsedCodebase(
             hierarchies = hierarchies,
             interfaceNames = interfaceNames,
+            errors = errors,
         )
     }
 
@@ -209,6 +281,7 @@ class SealedTypeParser {
 
 private class SingleFileParser(
     private val tokens: List<Token>,
+    private val sourcePath: String,
     private val nextOrder: () -> Int,
 ) {
     private var idx = 0
@@ -218,11 +291,14 @@ private class SingleFileParser(
 
     fun parseFile(): List<ParsedTypeDecl> {
         while (!isAtEnd()) {
-            skipAnnotations()
+            val leadingAnnotations = readAnnotations()
             when {
                 checkIdentifier("package") -> parsePackage()
                 checkIdentifier("import") -> parseImport()
-                else -> parseMemberOrDeclaration(enclosingNames = emptyList())
+                else -> parseMemberOrDeclaration(
+                    enclosingNames = emptyList(),
+                    leadingAnnotations = leadingAnnotations,
+                )
             }
         }
         return declarations
@@ -269,13 +345,17 @@ private class SingleFileParser(
         }
     }
 
-    private fun parseMemberOrDeclaration(enclosingNames: List<String>) {
-        skipAnnotations()
+    private fun parseMemberOrDeclaration(
+        enclosingNames: List<String>,
+        leadingAnnotations: List<String> = emptyList(),
+    ) {
+        val annotations = leadingAnnotations.toMutableList()
+        annotations += readAnnotations()
         if (isAtEnd() || current().kind == TokenKind.RBRACE) return
 
         val modifiers = mutableSetOf<String>()
         while (!isAtEnd()) {
-            skipAnnotations()
+            annotations += readAnnotations()
             if (current().kind == TokenKind.IDENTIFIER && current().text in TYPE_MODIFIERS) {
                 // `fun interface` is a modifier + keyword, whereas `fun foo()` is a function declaration.
                 if (current().text == "fun" && peek(1).text != "interface") {
@@ -289,15 +369,15 @@ private class SingleFileParser(
         }
 
         when {
-            checkIdentifier("class") -> parseTypeDecl(ParsedDeclKind.CLASS, modifiers, enclosingNames)
-            checkIdentifier("interface") -> parseTypeDecl(ParsedDeclKind.INTERFACE, modifiers, enclosingNames)
+            checkIdentifier("class") -> parseTypeDecl(ParsedDeclKind.CLASS, modifiers, enclosingNames, annotations)
+            checkIdentifier("interface") -> parseTypeDecl(ParsedDeclKind.INTERFACE, modifiers, enclosingNames, annotations)
             checkIdentifier("object") -> {
                 // Anonymous object expression (`object : Foo { ... }`) has no identifier before `:` or `{`.
                 if (peek(1).kind == TokenKind.COLON || peek(1).kind == TokenKind.LBRACE) {
                     advance() // object
                     skipUntilBodyAndSkipBody()
                 } else {
-                    parseTypeDecl(ParsedDeclKind.OBJECT, modifiers, enclosingNames)
+                    parseTypeDecl(ParsedDeclKind.OBJECT, modifiers, enclosingNames, annotations)
                 }
             }
             checkIdentifier("fun") || checkIdentifier("val") || checkIdentifier("var") ||
@@ -319,7 +399,9 @@ private class SingleFileParser(
         kind: ParsedDeclKind,
         modifiers: Set<String>,
         enclosingNames: List<String>,
+        annotations: List<String>,
     ) {
+        val declLine = current().line
         advance() // class / interface / object
 
         val isCompanion = "companion" in modifiers
@@ -385,6 +467,9 @@ private class SingleFileParser(
             constructorParams = ctorParams,
             supertypes = supertypes,
             imports = imports.toMap(),
+            annotations = annotations,
+            sourcePath = sourcePath,
+            line = declLine,
             sourceOrder = nextOrder(),
         )
         declarations += decl
@@ -633,10 +718,17 @@ private class SingleFileParser(
     }
 
     private fun skipAnnotations() {
+        readAnnotations()
+    }
+
+    private fun readAnnotations(): List<String> {
+        val names = mutableListOf<String>()
         while (!isAtEnd() && current().kind == TokenKind.AT) {
             advance() // @
             // Optional use-site target `get:`, `field:`, `param:`, `file:`
+            var isFileTarget = false
             if (current().kind == TokenKind.IDENTIFIER && peek(1).kind == TokenKind.COLON) {
+                isFileTarget = current().text == "file"
                 advance()
                 advance()
             }
@@ -645,10 +737,15 @@ private class SingleFileParser(
                 continue
             }
             if (current().kind == TokenKind.IDENTIFIER) {
+                val parts = mutableListOf(current().text)
                 advance()
                 while (current().kind == TokenKind.DOT && peek(1).kind == TokenKind.IDENTIFIER) {
                     advance()
+                    parts += current().text
                     advance()
+                }
+                if (!isFileTarget) {
+                    names += parts.joinToString(".")
                 }
             }
             if (current().kind == TokenKind.LT) {
@@ -658,6 +755,7 @@ private class SingleFileParser(
                 skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
             }
         }
+        return names
     }
 
     private fun skipNonTypeDeclaration() {

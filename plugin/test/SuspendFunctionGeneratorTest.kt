@@ -158,6 +158,7 @@ class SuspendFunctionGeneratorTest {
                     suspend fun refreshLabel(): String = name
                 }
 
+                @SwiftEnumRepresentable
                 sealed interface LoadResult<out T> {
                     data class Ok<T>(val value: T) : LoadResult<T>
                     data class Err(val reason: String) : LoadResult<Nothing>
@@ -203,7 +204,7 @@ class SuspendFunctionGeneratorTest {
                 "func reserve(eventId: EventID, seat: SeatCode, status: TicketStatus = .active, timeout: TimeInterval = 30.0, isolation: isolated (any Actor)? = #isolation) async throws -> LoadResult<EventID> {",
             )
             assertContains(swift, "eventId: Int64(eventId.rawValue),")
-            assertContains(swift, "seat: KotlinSwiftValueClassBridge.shared.boxSeatCode(raw: seat.rawValue),")
+            assertContains(swift, "seat: seat.rawValue,")
             assertContains(swift, "status: status.kotlinValue,")
             assertContains(swift, "timeout: KotlinSwiftFoundationBridge.shared.secondsToDuration(seconds: timeout),")
             assertContains(swift, "_kssSuccess(LoadResult._fromSealed(_kssRaw))")

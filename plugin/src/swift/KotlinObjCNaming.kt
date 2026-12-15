@@ -241,6 +241,41 @@ internal object KotlinObjCNaming {
     ): String {
         if (typeRef.isStarProjection) return "Any"
 
+        if (typeRef.isTypedFunctionType) {
+            val params = typeRef.functionParamTypes.joinToString(", ") { param ->
+                mapTypeToSwift(
+                    typeRef = param,
+                    parentTypeParamNames = parentTypeParamNames,
+                    interfaceNames = interfaceNames,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    insideCollection = false,
+                    insideSwiftGeneric = false,
+                    bitSize = bitSize,
+                    unboxPrimitives = unboxPrimitives,
+                    foundationConfig = foundationConfig,
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassMap = valueClassMap,
+                )
+            }
+            val ret = mapTypeToSwift(
+                typeRef = typeRef.functionReturnType!!,
+                parentTypeParamNames = parentTypeParamNames,
+                interfaceNames = interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                insideCollection = false,
+                insideSwiftGeneric = true,
+                bitSize = bitSize,
+                unboxPrimitives = unboxPrimitives,
+                foundationConfig = foundationConfig,
+                renamedTypeMap = renamedTypeMap,
+                valueClassMap = valueClassMap,
+            )
+            val fnType = "($params) -> $ret"
+            return if (typeRef.isNullable) "($fnType)?" else fnType
+        }
+
         val baseName = typeRef.name
         val simpleName = baseName.substringAfterLast('.')
 

@@ -32,6 +32,7 @@ internal class CleanNamingParser {
         val memberPropertyRenames = linkedMapOf<Pair<String, String>, String>()
         val memberFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
         val topLevelSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
+        val extensionSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
         val topLevelFiles = mutableListOf<TopLevelFileDecl>()
         val errors = mutableListOf<SwiftNameValidationError>()
         var swiftNameCount = 0
@@ -52,6 +53,7 @@ internal class CleanNamingParser {
             memberPropertyRenames.putAll(fileResult.memberPropertyRenames)
             memberFunctionRenames.putAll(fileResult.memberFunctionRenames)
             topLevelSuspendFunctionRenames.putAll(fileResult.topLevelSuspendFunctionRenames)
+            extensionSuspendFunctionRenames.putAll(fileResult.extensionSuspendFunctionRenames)
             fileResult.topLevelFile?.let { topLevelFiles += it }
             swiftNameCount += fileResult.swiftNameCount
             errors += fileResult.errors
@@ -62,6 +64,7 @@ internal class CleanNamingParser {
             memberPropertyRenames = memberPropertyRenames,
             memberFunctionRenames = memberFunctionRenames,
             topLevelSuspendFunctionRenames = topLevelSuspendFunctionRenames,
+            extensionSuspendFunctionRenames = extensionSuspendFunctionRenames,
             topLevelFiles = topLevelFiles.sortedBy { it.facadeClassName },
             swiftNameCount = swiftNameCount,
             errors = errors,
@@ -142,6 +145,7 @@ private data class SingleFileCleanNamingResult(
     val memberPropertyRenames: Map<Pair<String, String>, String>,
     val memberFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
     val topLevelSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
+    val extensionSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
     val topLevelFile: TopLevelFileDecl?,
     val swiftNameCount: Int,
     val errors: List<SwiftNameValidationError>,
@@ -167,6 +171,7 @@ private class SingleFileCleanNamingScanner(
     private val memberPropertyRenames = linkedMapOf<Pair<String, String>, String>()
     private val memberFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
     private val topLevelSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
+    private val extensionSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
     private val topLevelFunctions = mutableListOf<TopLevelFunctionDecl>()
     private val topLevelProperties = mutableListOf<TopLevelPropertyDecl>()
     private var hasUnbridgedPublicTopLevel = false
@@ -217,6 +222,7 @@ private class SingleFileCleanNamingScanner(
             memberPropertyRenames = memberPropertyRenames,
             memberFunctionRenames = memberFunctionRenames,
             topLevelSuspendFunctionRenames = topLevelSuspendFunctionRenames,
+            extensionSuspendFunctionRenames = extensionSuspendFunctionRenames,
             topLevelFile = topLevelFile,
             swiftNameCount = swiftNameCount,
             errors = errors,
@@ -318,16 +324,58 @@ private class SingleFileCleanNamingScanner(
         val isGenericFun = current().kind == TokenKind.LT
         if (isGenericFun) skipBalanced(TokenKind.LT, TokenKind.GT)
 
-        // Extension function (`fun Foo.bar(...)`)
-        if (current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT) {
+        // Extension function (`fun Foo.bar(...)` or `fun <T> Foo<T>.bar(...)`)
+        if (current().kind != TokenKind.IDENTIFIER ||
+            peek(1).kind == TokenKind.DOT ||
+            peek(1).kind == TokenKind.LT ||
+            peek(1).kind == TokenKind.QUESTION
+        ) {
             if (isPublic) hasUnbridgedPublicTopLevel = true
+            val extHeader = parseExtensionReceiverAndName()
             if (swiftNameAnn != null) {
-                errors += SwiftNameValidationError(
-                    sourcePath = sourcePath,
-                    line = startLine,
-                    targetName = "<extension function>",
-                    reason = "@SwiftName is not supported on extension functions",
-                )
+                swiftNameCount++
+                if (extHeader == null || current().kind != TokenKind.LPAREN) {
+                    errors += SwiftNameValidationError(
+                        sourcePath = sourcePath,
+                        line = startLine,
+                        targetName = "<extension function>",
+                        reason = "@SwiftName is not supported on extension functions",
+                    )
+                    skipRestOfFunction()
+                    return
+                }
+                val (receiverBaseName, receiverIsNullable, extFunName) = extHeader
+                val extParams = parseFunctionParams()
+                skipRestOfFunction()
+                val unbridgeableReason = when {
+                    !isPublic -> "function must be public (found: ${visibilityOf(modifiers).name.lowercase()})"
+                    !isSuspend -> "@SwiftName is not supported on extension functions"
+                    !allowSuspendSwiftName -> "@SwiftName is not supported on suspend functions"
+                    isInline -> "@SwiftName is not supported on inline functions"
+                    receiverIsNullable -> "@SwiftName is not supported on nullable-receiver extension functions"
+                    else -> null
+                }
+                if (unbridgeableReason != null) {
+                    errors += SwiftNameValidationError(sourcePath, startLine, "$receiverBaseName.$extFunName", unbridgeableReason)
+                    return
+                }
+                val raw = swiftNameAnn.stringArg
+                if (raw == null) {
+                    errors += SwiftNameValidationError(
+                        sourcePath,
+                        startLine,
+                        "$receiverBaseName.$extFunName",
+                        "@SwiftName requires a string literal argument",
+                    )
+                } else {
+                    val (parsed, err) = CleanNamingParser.parseAndValidateFunctionName(raw, extParams.size)
+                    if (err != null) {
+                        errors += SwiftNameValidationError(sourcePath, startLine, "$receiverBaseName.$extFunName", err)
+                    } else if (parsed != null) {
+                        extensionSuspendFunctionRenames["$fileNameStem:$receiverBaseName" to extFunName] = parsed
+                    }
+                }
+                return
             }
             skipRestOfFunction()
             return
@@ -1022,6 +1070,52 @@ private class SingleFileCleanNamingScanner(
         while (!isAtEnd() && current().kind == TokenKind.AT) {
             readSingleAnnotation()
         }
+    }
+
+    private fun parseExtensionReceiverAndName(): Triple<String, Boolean, String>? {
+        if (current().kind != TokenKind.IDENTIFIER) return null
+        val nameParts = mutableListOf<String>()
+        var isNullable = false
+        while (!isAtEnd() && current().kind == TokenKind.IDENTIFIER) {
+            if (nameParts.isNotEmpty() && peek(1).kind == TokenKind.LPAREN) {
+                val funName = current().text
+                advance()
+                return Triple(nameParts.joinToString("."), isNullable, funName)
+            }
+            nameParts += current().text
+            advance()
+            if (current().kind == TokenKind.LT) {
+                skipBalanced(TokenKind.LT, TokenKind.GT)
+                while (current().kind == TokenKind.QUESTION) {
+                    isNullable = true
+                    advance()
+                }
+                if (current().kind != TokenKind.DOT) return null
+                advance()
+                if (current().kind != TokenKind.IDENTIFIER) return null
+                val funName = current().text
+                advance()
+                return Triple(nameParts.joinToString("."), isNullable, funName)
+            }
+            if (current().kind == TokenKind.QUESTION) {
+                while (current().kind == TokenKind.QUESTION) {
+                    isNullable = true
+                    advance()
+                }
+                if (current().kind != TokenKind.DOT) return null
+                advance()
+                if (current().kind != TokenKind.IDENTIFIER) return null
+                val funName = current().text
+                advance()
+                return Triple(nameParts.joinToString("."), isNullable, funName)
+            }
+            if (current().kind == TokenKind.DOT) {
+                advance()
+            } else {
+                return null
+            }
+        }
+        return null
     }
 
     private fun parseFunctionParams(): List<SealedFunctionParam> {

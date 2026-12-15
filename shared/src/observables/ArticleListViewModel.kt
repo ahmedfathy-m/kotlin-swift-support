@@ -1,6 +1,7 @@
 package com.fathy.showcase.observables
 
-import com.fathy.showcase.annotations.Observable
+import com.fathy.kotlinswiftsupport.annotations.Observable
+import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
 import com.fathy.showcase.enums.Priority
 import com.fathy.showcase.suspendfn.ArticleRepository
 import com.fathy.showcase.suspendfn.ArticleSummary
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** One-shot UI events emitted by [ArticleListViewModel.events]. */
+@SwiftEnumRepresentable
 sealed interface ArticleListEvent {
     /** The user opened the article titled [title]. */
     data class Opened(val id: EventID, val title: String) : ArticleListEvent

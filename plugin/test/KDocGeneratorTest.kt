@@ -79,6 +79,7 @@ class KDocGeneratorTest {
                 }
 
                 /** Represents an asynchronous load lifecycle. */
+                @SwiftEnumRepresentable
                 sealed interface LoadResult<out T> {
                     /** Not yet started. */
                     data object Idle : LoadResult<Nothing>

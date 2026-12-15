@@ -3,6 +3,7 @@ package com.fathy.kotlinswiftsupport.swift
 import com.fathy.kotlinswiftsupport.PlatformBitSize
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
+import com.fathy.kotlinswiftsupport.model.observableDowncastHiddenType
 
 /**
  * Shared Kotlin <-> Swift value conversion engine for hidden sealed enums, platform bit-size
@@ -112,6 +113,52 @@ internal object SwiftValueBridge {
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
     ): String {
         val simple = typeRef.name.substringAfterLast('.')
+
+        // 0. Typed Kotlin function type `(P1, ...) -> R` (Obj-C block -> Swift closure).
+        if (typeRef.isTypedFunctionType) {
+            val paramTypes = typeRef.functionParamTypes
+            val retType = typeRef.functionReturnType!!
+            fun wrapBlock(blockExpr: String): String {
+                val paramNames = paramTypes.indices.map { "_kssP$it" }
+                val paramHeader = if (paramNames.isEmpty()) "" else "${paramNames.joinToString(", ")} in "
+                val convertedArgs = paramTypes.mapIndexed { i, pType ->
+                    swiftToKotlinExpr(
+                        expr = paramNames[i],
+                        typeRef = pType,
+                        bitSize = bitSize,
+                        refinePrimitives = refinePrimitives,
+                        hiddenEnumMap = hiddenEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        insideCollection = !pType.isNullable,
+                        foundationConfig = foundationConfig,
+                        valueClassMap = valueClassMap,
+                    )
+                }.joinToString(", ")
+                val call = "$blockExpr($convertedArgs)"
+                val isVoidReturn = retType.name == "Unit" && !retType.isNullable
+                val body = if (isVoidReturn) {
+                    call
+                } else {
+                    kotlinToSwiftExpr(
+                        expr = call,
+                        typeRef = retType,
+                        bitSize = bitSize,
+                        refinePrimitives = refinePrimitives,
+                        hiddenEnumMap = hiddenEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        insideCollection = !retType.isNullable,
+                        foundationConfig = foundationConfig,
+                        valueClassMap = valueClassMap,
+                    )
+                }
+                return "{ $paramHeader$body }"
+            }
+            return if (typeRef.isNullable) {
+                "$expr.map { _kssFn in ${wrapBlock("_kssFn")} }"
+            } else {
+                wrapBlock(expr)
+            }
+        }
 
         // 1. Hidden sealed type -> Swift enum.
         val enumName = hiddenEnumMap[typeRef.name] ?: hiddenEnumMap[simple]
@@ -348,6 +395,53 @@ internal object SwiftValueBridge {
     ): String {
         val simple = typeRef.name.substringAfterLast('.')
 
+        // 0. Typed Kotlin function type `(P1, ...) -> R` (Swift closure -> Obj-C block).
+        if (typeRef.isTypedFunctionType) {
+            val paramTypes = typeRef.functionParamTypes
+            val retType = typeRef.functionReturnType!!
+            fun wrapClosure(fnExpr: String): String {
+                val paramNames = paramTypes.indices.map { "_kssP$it" }
+                val paramHeader = if (paramNames.isEmpty()) "" else "${paramNames.joinToString(", ")} in "
+                val convertedArgs = paramTypes.mapIndexed { i, pType ->
+                    kotlinToSwiftExpr(
+                        expr = paramNames[i],
+                        typeRef = pType,
+                        bitSize = bitSize,
+                        refinePrimitives = refinePrimitives,
+                        hiddenEnumMap = hiddenEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        insideCollection = !pType.isNullable,
+                        foundationConfig = foundationConfig,
+                        valueClassMap = valueClassMap,
+                    )
+                }.joinToString(", ")
+                val call = "$fnExpr($convertedArgs)"
+                val isVoidReturn = retType.name == "Unit" && !retType.isNullable
+                val body = if (isVoidReturn) {
+                    call
+                } else {
+                    swiftToKotlinExpr(
+                        expr = call,
+                        typeRef = retType,
+                        bitSize = bitSize,
+                        refinePrimitives = refinePrimitives,
+                        hiddenEnumMap = hiddenEnumMap,
+                        subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        insideCollection = !retType.isNullable,
+                        foundationConfig = foundationConfig,
+                        valueClassMap = valueClassMap,
+                    )
+                }
+                return "{ $paramHeader$body }"
+            }
+            return if (typeRef.isNullable) {
+                "$expr.map { _kssFn in ${wrapClosure("_kssFn")} }"
+            } else {
+                wrapClosure(expr)
+            }
+        }
+
         // 1. Concrete hidden sealed subtype parameter (e.g. `route: PostDetailRoute`).
         val subtypeHidden = subtypeHiddenSwiftNames[typeRef.name] ?: subtypeHiddenSwiftNames[simple]
         if (subtypeHidden != null) {
@@ -364,16 +458,28 @@ internal object SwiftValueBridge {
             return if (typeRef.isNullable) "$expr?.sealedValue" else "$expr.sealedValue"
         }
 
-        // 2b. Hidden Kotlin enum class.
+        // 2b. Hidden Kotlin enum class / `@SwiftStruct` / `@Observable`.
         val kotlinEnumName = hiddenKotlinEnumMap[typeRef.name] ?: hiddenKotlinEnumMap[simple]
         if (kotlinEnumName != null) {
+            val downcastHidden = hiddenKotlinEnumMap.observableDowncastHiddenType(typeRef.name)
+                ?: hiddenKotlinEnumMap.observableDowncastHiddenType(simple)
+            if (downcastHidden != null) {
+                return if (typeRef.isNullable) {
+                    "$expr.map { \$0.kotlinValue as! $downcastHidden }"
+                } else {
+                    "($expr.kotlinValue as! $downcastHidden)"
+                }
+            }
             return if (typeRef.isNullable) "$expr?.kotlinValue" else "$expr.kotlinValue"
         }
 
         // 2c. Bridged Kotlin value class.
+        // Kotlin/Native unboxes value classes in direct (non-generic) positions for both primitives
+        // and references (nullable reference-backed value classes are also unboxed, while nullable
+        // primitive-backed value classes and all generic/collection elements are boxed).
         val vcSpec = valueClassMap[typeRef.name] ?: valueClassMap[simple]
         if (vcSpec != null) {
-            val isDirectUnboxed = !insideCollection && !typeRef.isNullable && isUnboxedInObjC(vcSpec, valueClassMap)
+            val isPrimitiveBacked = isUnboxedInObjC(vcSpec, valueClassMap)
             fun rawKotlinExpr(v: String): String = swiftToKotlinExpr(
                 expr = "$v.rawValue",
                 typeRef = vcSpec.decl.underlyingType,
@@ -392,8 +498,9 @@ internal object SwiftValueBridge {
             }
             return when {
                 insideCollection && typeRef.isNullable -> "$expr.map { ${boxExpr("\$0")} } ?? NSNull()"
-                typeRef.isNullable -> "$expr.map { ${boxExpr("\$0")} }"
-                !isDirectUnboxed -> boxExpr(expr)
+                insideCollection -> boxExpr(expr)
+                typeRef.isNullable && isPrimitiveBacked -> "$expr.map { ${boxExpr("\$0")} }"
+                typeRef.isNullable -> "$expr.map { ${rawKotlinExpr("\$0")} }"
                 else -> rawKotlinExpr(expr)
             }
         }

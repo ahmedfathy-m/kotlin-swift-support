@@ -76,10 +76,21 @@ data class SwiftStructScanResult(
 class BridgedKotlinTypeMap(
     entries: Map<String, String>,
     private val structKeys: Set<String>,
+    private val observableDowncastHiddenTypes: Map<String, String> = emptyMap(),
 ) : Map<String, String> by entries {
     fun isStructKey(name: String): Boolean = name in structKeys
+
+    /**
+     * When a concrete `@Observable` subclass inherits `kotlinValue` from a concrete `@Observable`
+     * superclass (so `kotlinValue` has the superclass's hidden Obj-C type), returns the subclass's
+     * hidden Obj-C type (`__Child`) for downcasting when passing back to Kotlin.
+     */
+    fun observableDowncastHiddenType(name: String): String? = observableDowncastHiddenTypes[name]
 }
 
 /** True when [name] refers to a `@SwiftStruct` mirror in a [BridgedKotlinTypeMap] (never for plain maps). */
 fun Map<String, String>.isSwiftStructKey(name: String): Boolean =
     (this as? BridgedKotlinTypeMap)?.isStructKey(name) == true
+
+fun Map<String, String>.observableDowncastHiddenType(name: String): String? =
+    (this as? BridgedKotlinTypeMap)?.observableDowncastHiddenType(name)

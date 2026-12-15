@@ -20,15 +20,6 @@ annotation class Immutable
 annotation class SwiftName(val name: String)
 
 /**
- * Generates a same-named `@MainActor @Observable` Swift class that tracks every public `StateFlow`
- * as a SwiftUI-observable property and forwards the type's other public members (ViewModels,
- * stores, controllers, ...).
- */
-@Target(AnnotationTarget.CLASS)
-@Retention(AnnotationRetention.SOURCE)
-annotation class Observable
-
-/**
  * Mirrors a public `data class` as a same-named Swift `struct` (`Hashable`, `Sendable`, and
  * `Identifiable` when also `@Identifiable`) for value-type Swift APIs: TCA state, `@SceneStorage`,
  * WidgetKit timelines, App Intents. Every bridged API converts to / from the struct automatically.

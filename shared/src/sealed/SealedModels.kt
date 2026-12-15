@@ -1,6 +1,9 @@
 package com.fathy.showcase.sealed
 
+import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
+
 /** Represents the lifecycle of an asynchronous load. */
+@SwiftEnumRepresentable
 sealed interface LoadingState<out T> {
     /** Load has not started yet. */
     data object Idle : LoadingState<Nothing>
@@ -16,6 +19,7 @@ sealed interface LoadingState<out T> {
 }
 
 /** Structured domain error exported as a direct-name Swift enum. */
+@SwiftEnumRepresentable
 sealed class NetworkError {
     /** Device has no active internet connection. */
     data object Offline : NetworkError()
@@ -28,6 +32,7 @@ sealed class NetworkError {
 }
 
 /** Empty sealed interface exported as an uninhabited `Sealed, Hashable` Swift enum. */
+@SwiftEnumRepresentable
 sealed interface EmptyEffect
 
 /** Demonstrates refined properties and methods accepting/returning Swift sealed enums directly. */

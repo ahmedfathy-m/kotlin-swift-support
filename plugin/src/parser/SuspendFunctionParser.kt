@@ -21,11 +21,14 @@ internal class SuspendFunctionParser {
         exclude: Set<String> = emptySet(),
         memberFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName> = emptyMap(),
         topLevelSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName> = emptyMap(),
+        extensionSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName> = emptyMap(),
     ): SuspendScanResult {
         val allOwners = mutableListOf<SuspendFunctionOwner>()
         val knownTypeFqNames = linkedSetOf<String>()
         val knownTypesBySimple = linkedMapOf<String, MutableList<String>>()
         val rawSupertypes = mutableListOf<RawSupertypeRecord>()
+        val rawTypes = mutableListOf<RawSuspendTypeRecord>()
+        val rawExtensions = mutableListOf<RawSuspendExtensionRecord>()
 
         for (source in sources) {
             val tokens = KotlinLexer(source.content).tokenize()
@@ -35,6 +38,7 @@ internal class SuspendFunctionParser {
                 exclude = exclude,
                 memberFunctionRenames = memberFunctionRenames,
                 topLevelSuspendFunctionRenames = topLevelSuspendFunctionRenames,
+                extensionSuspendFunctionRenames = extensionSuspendFunctionRenames,
             ).parseFile()
             allOwners += fileResult.owners
             for (fq in fileResult.declaredTypeFqNames) {
@@ -44,6 +48,8 @@ internal class SuspendFunctionParser {
                 }
             }
             rawSupertypes += fileResult.supertypeRecords
+            rawTypes += fileResult.typeRecords
+            rawExtensions += fileResult.extensionRecords
         }
 
         val supertypeMap = linkedMapOf<String, List<String>>()
@@ -63,12 +69,303 @@ internal class SuspendFunctionParser {
             supertypeMap[record.fqName] = resolved
         }
 
+        val extensionsByReceiverFq = linkedMapOf<String, MutableList<RawSuspendExtensionRecord>>()
+        for (ext in rawExtensions) {
+            val receiverFq = resolveTypeFqName(
+                raw = ext.receiverType.name,
+                packageName = ext.packageName,
+                enclosingNames = emptyList(),
+                imports = ext.imports,
+                wildcardImports = ext.wildcardImports,
+                knownTypeFqNames = knownTypeFqNames,
+                knownTypesBySimple = knownTypesBySimple,
+            )
+            extensionsByReceiverFq.getOrPut(receiverFq) { mutableListOf() } += ext
+        }
+
+        // Specialize inherited `suspend` functions from generic supertypes and matching top-level
+        // `suspend` extension functions (including constrained generic extensions like
+        // `suspend fun <State : RefreshableViewState> BaseViewModel<State, *, *>.awaitStateUpdate(...)`)
+        // onto concrete non-generic subclasses so `KotlinSwiftSuspendBridge` and `@Observable` wrappers bridge them.
+        val rawTypesByFqName = rawTypes.associateBy { it.fqName }
+        val ownersByFqName = allOwners
+            .filter { it.kind != SuspendOwnerKind.TOP_LEVEL }
+            .associateBy { it.fqName }
+            .toMutableMap()
+        val topLevelOwners = allOwners.filter { it.kind == SuspendOwnerKind.TOP_LEVEL }
+
+        for (sub in rawTypes) {
+            if (sub.shouldSkipSelf || sub.typeParameters.isNotEmpty() || sub.isAbstract || sub.kind != SuspendOwnerKind.CLASS_OR_OBJECT) {
+                continue
+            }
+            if (sub.supertypeRefs.isEmpty() && sub.fqName !in extensionsByReceiverFq) continue
+
+            val existingOwner = ownersByFqName[sub.fqName]
+            val seenKeys = mutableSetOf<Pair<String, Int>>()
+            existingOwner?.functions?.forEach { seenKeys += it.name to it.params.size }
+            sub.declaredSuspendKeys.forEach { seenKeys += it }
+
+            val inheritedFunctions = mutableListOf<SuspendFunctionDecl>()
+            val mergedImports = linkedMapOf<String, String>()
+            val mergedWildcards = linkedSetOf<String>()
+
+            fun collectMatchingExtensions(
+                targetFq: String,
+                targetArgs: List<BoundTypeArg>,
+                argOrigin: RawSuspendTypeRecord,
+            ) {
+                val candidates = extensionsByReceiverFq[targetFq] ?: return
+                for (ext in candidates) {
+                    val key = ext.name to ext.params.size
+                    if (key in seenKeys) continue
+                    val patternArgs = ext.receiverType.typeArguments
+                    if (patternArgs.size != targetArgs.size) continue
+
+                    val extParamSet = ext.typeParamNames.toSet()
+                    val extBindings = linkedMapOf<String, BoundTypeArg>()
+                    var matched = true
+                    for (i in patternArgs.indices) {
+                        val pattern = patternArgs[i]
+                        val actual = targetArgs[i]
+                        if (pattern.isStarProjection) continue
+                        if (pattern.name in extParamSet) {
+                            if (pattern.isNullable && !actual.typeRef.isNullable) {
+                                matched = false
+                                break
+                            }
+                            val existing = extBindings[pattern.name]
+                            if (existing != null && existing.fqName != actual.fqName) {
+                                matched = false
+                                break
+                            }
+                            extBindings[pattern.name] = actual
+                        } else {
+                            val patternFq = resolveTypeFqName(
+                                raw = pattern.name,
+                                packageName = ext.packageName,
+                                enclosingNames = emptyList(),
+                                imports = ext.imports,
+                                wildcardImports = ext.wildcardImports,
+                                knownTypeFqNames = knownTypeFqNames,
+                                knownTypesBySimple = knownTypesBySimple,
+                            )
+                            if (patternFq != actual.fqName || pattern.isNullable != actual.typeRef.isNullable) {
+                                matched = false
+                                break
+                            }
+                        }
+                    }
+                    if (!matched) continue
+
+                    for ((paramName, bounds) in ext.typeParamBounds) {
+                        if (bounds.isEmpty()) continue
+                        val boundArg = extBindings[paramName]
+                        if (boundArg == null) {
+                            matched = false
+                            break
+                        }
+                        for (boundRef in bounds) {
+                            if (!boundRef.isNullable && boundArg.typeRef.isNullable) {
+                                matched = false
+                                break
+                            }
+                            if (boundRef.name == "Any" || boundRef.name == "kotlin.Any") continue
+                            val boundFq = resolveTypeFqName(
+                                raw = boundRef.name,
+                                packageName = ext.packageName,
+                                enclosingNames = emptyList(),
+                                imports = ext.imports,
+                                wildcardImports = ext.wildcardImports,
+                                knownTypeFqNames = knownTypeFqNames,
+                                knownTypesBySimple = knownTypesBySimple,
+                            )
+                            if (!isSubtypeOf(boundArg.fqName, boundFq, supertypeMap)) {
+                                matched = false
+                                break
+                            }
+                        }
+                        if (!matched) break
+                    }
+                    if (!matched) continue
+
+                    val extSubstitutions = extBindings.mapValues { it.value.typeRef }
+                    val unresolvedExtParams = extParamSet - extSubstitutions.keys
+                    val substitutedParams = ext.params.map { it.copy(type = substituteType(it.type, extSubstitutions)) }
+                    val substitutedReturn = ext.returnType?.let { substituteType(it, extSubstitutions) }
+                    if (substitutedParams.any { KotlinObjCNaming.containsTypeParam(it.type, unresolvedExtParams) }) continue
+                    if (substitutedReturn != null && KotlinObjCNaming.containsTypeParam(substitutedReturn, unresolvedExtParams)) continue
+
+                    seenKeys += key
+                    inheritedFunctions += SuspendFunctionDecl(
+                        name = ext.name,
+                        params = substitutedParams,
+                        returnType = substitutedReturn,
+                        isOverride = false,
+                        swiftName = ext.swiftName,
+                        extensionPackageName = ext.packageName,
+                    )
+                    for ((k, v) in ext.imports) mergedImports.putIfAbsent(k, v)
+                    mergedWildcards += ext.wildcardImports
+                    if (ext.packageName.isNotEmpty()) mergedWildcards += ext.packageName
+                    for ((k, v) in argOrigin.imports) mergedImports.putIfAbsent(k, v)
+                    mergedWildcards += argOrigin.wildcardImports
+                    if (argOrigin.packageName.isNotEmpty()) mergedWildcards += argOrigin.packageName
+                }
+            }
+
+            fun collectFromSupertypes(
+                current: RawSuspendTypeRecord,
+                substitutions: Map<String, BoundTypeArg>,
+                visiting: MutableSet<String>,
+            ) {
+                val typeSubstitutions = substitutions.mapValues { it.value.typeRef }
+                for (superRef in current.supertypeRefs) {
+                    val superFq = resolveTypeFqName(
+                        raw = superRef.name,
+                        packageName = current.packageName,
+                        enclosingNames = current.enclosingNames,
+                        imports = current.imports,
+                        wildcardImports = current.wildcardImports,
+                        knownTypeFqNames = knownTypeFqNames,
+                        knownTypesBySimple = knownTypesBySimple,
+                    )
+                    if (!visiting.add(superFq)) continue
+
+                    val boundArgs = superRef.typeArguments.map { arg ->
+                        val existing = substitutions[arg.name]
+                        if (existing != null) {
+                            BoundTypeArg(
+                                typeRef = existing.typeRef.copy(isNullable = existing.typeRef.isNullable || arg.isNullable),
+                                fqName = existing.fqName,
+                            )
+                        } else {
+                            val substituted = substituteType(arg, typeSubstitutions)
+                            val argFq = resolveTypeFqName(
+                                raw = substituted.name,
+                                packageName = current.packageName,
+                                enclosingNames = current.enclosingNames,
+                                imports = current.imports,
+                                wildcardImports = current.wildcardImports,
+                                knownTypeFqNames = knownTypeFqNames,
+                                knownTypesBySimple = knownTypesBySimple,
+                            )
+                            BoundTypeArg(typeRef = substituted, fqName = argFq)
+                        }
+                    }
+
+                    collectMatchingExtensions(superFq, boundArgs, current)
+
+                    val superRecord = rawTypesByFqName[superFq] ?: continue
+
+                    val nextSubstitutions = buildMap {
+                        superRecord.typeParameters.forEachIndexed { index, paramName ->
+                            boundArgs.getOrNull(index)?.let { put(paramName, it) }
+                        }
+                    }
+                    val nextTypeSubstitutions = nextSubstitutions.mapValues { it.value.typeRef }
+                    val unresolvedParams = superRecord.typeParameters.toSet() - nextSubstitutions.keys
+
+                    for (fn in superRecord.genericFunctions) {
+                        val key = fn.name to fn.params.size
+                        if (key in seenKeys) continue
+                        val substitutedParams = fn.params.map { it.copy(type = substituteType(it.type, nextTypeSubstitutions)) }
+                        val substitutedReturn = fn.returnType?.let { substituteType(it, nextTypeSubstitutions) }
+                        if (substitutedParams.any { KotlinObjCNaming.containsTypeParam(it.type, unresolvedParams) }) continue
+                        if (substitutedReturn != null && KotlinObjCNaming.containsTypeParam(substitutedReturn, unresolvedParams)) continue
+
+                        seenKeys += key
+                        val customSwiftName = memberFunctionRenames[sub.fqName to fn.name]
+                            ?: fn.swiftName
+                            ?: memberFunctionRenames[superRecord.fqName to fn.name]
+                        inheritedFunctions += fn.copy(
+                            params = substitutedParams,
+                            returnType = substitutedReturn,
+                            swiftName = customSwiftName,
+                            declaringOwnerFqName = fn.declaringOwnerFqName ?: superRecord.fqName,
+                            declaringOwnerObjcSuffix = fn.declaringOwnerObjcSuffix
+                                ?: KotlinObjCNaming.exportedTypeName(superRecord.enclosingNames, superRecord.simpleName),
+                            declaringOwnerIsInterface = if (fn.declaringOwnerFqName != null) {
+                                fn.declaringOwnerIsInterface
+                            } else {
+                                superRecord.kind == SuspendOwnerKind.INTERFACE
+                            },
+                        )
+                        for ((k, v) in superRecord.imports) mergedImports.putIfAbsent(k, v)
+                        mergedWildcards += superRecord.wildcardImports
+                        if (superRecord.packageName.isNotEmpty()) mergedWildcards += superRecord.packageName
+                    }
+
+                    collectFromSupertypes(superRecord, nextSubstitutions, visiting)
+                }
+            }
+
+            collectMatchingExtensions(sub.fqName, emptyList(), sub)
+            collectFromSupertypes(sub, emptyMap(), mutableSetOf(sub.fqName))
+
+            if (inheritedFunctions.isNotEmpty()) {
+                val combinedImports = mergedImports + sub.imports
+                val combinedWildcards = (sub.wildcardImports + mergedWildcards).distinct()
+                ownersByFqName[sub.fqName] = if (existingOwner != null) {
+                    existingOwner.copy(
+                        imports = combinedImports,
+                        wildcardImports = combinedWildcards,
+                        functions = existingOwner.functions + inheritedFunctions,
+                    )
+                } else {
+                    SuspendFunctionOwner(
+                        simpleName = sub.simpleName,
+                        packageName = sub.packageName,
+                        enclosingNames = sub.enclosingNames,
+                        kind = sub.kind,
+                        isGeneric = false,
+                        typeParameters = emptyList(),
+                        supertypeNames = sub.supertypeRefs.map { it.name },
+                        imports = combinedImports,
+                        wildcardImports = combinedWildcards,
+                        functions = inheritedFunctions,
+                    )
+                }
+            }
+        }
+
+        val finalOwners = (ownersByFqName.values + topLevelOwners)
+            .sortedWith(compareBy<SuspendFunctionOwner> { it.kind == SuspendOwnerKind.TOP_LEVEL }.thenBy { it.fqName })
+
         return SuspendScanResult(
-            owners = allOwners.sortedWith(compareBy<SuspendFunctionOwner> { it.kind == SuspendOwnerKind.TOP_LEVEL }.thenBy { it.fqName }),
+            owners = finalOwners,
             knownTypeFqNames = knownTypeFqNames,
             knownTypesBySimpleName = knownTypesBySimple,
             supertypeMap = supertypeMap,
         )
+    }
+
+    private fun isSubtypeOf(
+        candidateFq: String,
+        boundFq: String,
+        supertypeMap: Map<String, List<String>>,
+    ): Boolean {
+        if (candidateFq == boundFq) return true
+        val visited = mutableSetOf(candidateFq)
+        val queue = ArrayDeque<String>()
+        supertypeMap[candidateFq]?.forEach { queue.addLast(it) }
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!visited.add(current)) continue
+            if (current == boundFq) return true
+            supertypeMap[current]?.forEach { queue.addLast(it) }
+        }
+        return false
+    }
+
+    private fun substituteType(
+        typeRef: KotlinTypeRef,
+        substitutions: Map<String, KotlinTypeRef>,
+    ): KotlinTypeRef {
+        if (substitutions.isEmpty()) return typeRef
+        substitutions[typeRef.name]?.let { replacement ->
+            return replacement.copy(isNullable = replacement.isNullable || typeRef.isNullable)
+        }
+        return typeRef.copy(typeArguments = typeRef.typeArguments.map { substituteType(it, substitutions) })
     }
 
     internal companion object {
@@ -129,10 +426,53 @@ private data class RawSupertypeRecord(
     val rawSupertypes: List<String>,
 )
 
+private data class RawSuspendTypeRecord(
+    val simpleName: String,
+    val packageName: String,
+    val enclosingNames: List<String>,
+    val kind: SuspendOwnerKind,
+    val isAbstract: Boolean,
+    val shouldSkipSelf: Boolean,
+    val typeParameters: List<String>,
+    val supertypeRefs: List<KotlinTypeRef>,
+    val imports: Map<String, String>,
+    val wildcardImports: List<String>,
+    val declaredSuspendKeys: Set<Pair<String, Int>>,
+    /** Public `suspend` functions declared on this generic type whose signature uses [typeParameters]. */
+    val genericFunctions: List<SuspendFunctionDecl>,
+) {
+    val relativeQualifiedName: String
+        get() = (enclosingNames + simpleName).joinToString(".")
+
+    val fqName: String
+        get() = if (packageName.isEmpty()) relativeQualifiedName else "$packageName.$relativeQualifiedName"
+}
+
+private data class BoundTypeArg(
+    val typeRef: KotlinTypeRef,
+    val fqName: String,
+)
+
+private data class RawSuspendExtensionRecord(
+    val name: String,
+    val packageName: String,
+    val fileNameStem: String,
+    val receiverType: KotlinTypeRef,
+    val typeParamNames: List<String>,
+    val typeParamBounds: Map<String, List<KotlinTypeRef>>,
+    val params: List<SealedFunctionParam>,
+    val returnType: KotlinTypeRef?,
+    val swiftName: ParsedSwiftFunctionName?,
+    val imports: Map<String, String>,
+    val wildcardImports: List<String>,
+)
+
 private data class SingleFileSuspendResult(
     val owners: List<SuspendFunctionOwner>,
     val declaredTypeFqNames: List<String>,
     val supertypeRecords: List<RawSupertypeRecord>,
+    val typeRecords: List<RawSuspendTypeRecord>,
+    val extensionRecords: List<RawSuspendExtensionRecord>,
 )
 
 private class SingleFileSuspendScanner(
@@ -141,6 +481,7 @@ private class SingleFileSuspendScanner(
     private val exclude: Set<String>,
     private val memberFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
     private val topLevelSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
+    private val extensionSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
 ) {
     private var idx = 0
     private var packageName = ""
@@ -150,6 +491,8 @@ private class SingleFileSuspendScanner(
     private val owners = mutableListOf<SuspendFunctionOwner>()
     private val declaredTypeFqNames = mutableListOf<String>()
     private val supertypeRecords = mutableListOf<RawSupertypeRecord>()
+    private val typeRecords = mutableListOf<RawSuspendTypeRecord>()
+    private val extensionRecords = mutableListOf<RawSuspendExtensionRecord>()
     private val topLevelFunctions = mutableListOf<SuspendFunctionDecl>()
     private var hasOtherPublicTopLevel = false
 
@@ -198,6 +541,8 @@ private class SingleFileSuspendScanner(
             owners = owners,
             declaredTypeFqNames = declaredTypeFqNames,
             supertypeRecords = supertypeRecords,
+            typeRecords = typeRecords,
+            extensionRecords = extensionRecords,
         )
     }
 
@@ -288,12 +633,60 @@ private class SingleFileSuspendScanner(
         val isExpect = "expect" in modifiers
         val isOperatorOrInfix = "operator" in modifiers || "infix" in modifiers
         val isGenericFun = current().kind == TokenKind.LT
-        if (isGenericFun) skipBalanced(TokenKind.LT, TokenKind.GT)
+        val typeParamBounds = if (isGenericFun) parseTypeParametersWithBounds() else linkedMapOf()
 
-        // Extension function (`fun Foo.bar(...)`)
-        if (current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT) {
+        // Extension function (`fun Foo.bar(...)` or `fun <T : Bound> Foo<T>.bar(...)`)
+        if (current().kind != TokenKind.IDENTIFIER ||
+            peek(1).kind == TokenKind.DOT ||
+            peek(1).kind == TokenKind.LT ||
+            peek(1).kind == TokenKind.QUESTION
+        ) {
             if (isPublic) hasOtherPublicTopLevel = true
+            val extHeader = parseExtensionReceiverAndName()
+            if (extHeader == null || current().kind != TokenKind.LPAREN) {
+                skipRestOfFunction()
+                return
+            }
+            val (receiverType, extFunName) = extHeader
+            val (params, hasVararg) = parseFunctionParams()
+            val returnType = if (current().kind == TokenKind.COLON) {
+                advance()
+                parseTypeRef()
+            } else {
+                null
+            }
+            if (checkIdentifier("where")) {
+                parseWhereBoundsInto(typeParamBounds)
+            }
+            val isExprBodyWithoutReturnType = returnType == null && current().kind == TokenKind.EQUALS
             skipRestOfFunction()
+
+            if (!isPublic || !isSuspend || isInline || isExpect || isOperatorOrInfix) return
+            if (receiverType.isNullable || receiverType.name in typeParamBounds.keys || receiverType.name == "Any") return
+            val fqFun = if (packageName.isEmpty()) extFunName else "$packageName.$extFunName"
+            val fqFacade = if (packageName.isEmpty()) facadeClassName else "$packageName.$facadeClassName"
+            val excluded = isExcluded(extFunName, extFunName, fqFun) ||
+                (fileNameStem.isNotEmpty() && isExcluded(fileNameStem, facadeClassName, fqFacade))
+            val hasUnsupportedTypes = hasVararg ||
+                isExprBodyWithoutReturnType ||
+                (returnType != null && containsUnsupportedType(returnType)) ||
+                params.any { containsUnsupportedType(it.type) }
+            if (hasUnsupportedTypes || excluded) return
+
+            val customSwiftName = extensionSuspendFunctionRenames["$fileNameStem:${receiverType.name}" to extFunName]
+            extensionRecords += RawSuspendExtensionRecord(
+                name = extFunName,
+                packageName = packageName,
+                fileNameStem = fileNameStem,
+                receiverType = receiverType,
+                typeParamNames = typeParamBounds.keys.toList(),
+                typeParamBounds = typeParamBounds.mapValues { it.value.toList() },
+                params = params,
+                returnType = returnType?.takeUnless { it.name == "Unit" && !it.isNullable },
+                swiftName = customSwiftName,
+                imports = imports.toMap(),
+                wildcardImports = wildcardImports.toList(),
+            )
             return
         }
 
@@ -376,12 +769,13 @@ private class SingleFileSuspendScanner(
             skipPrimaryConstructor()
         }
 
-        val rawSupertypes = if (current().kind == TokenKind.COLON) {
+        val supertypeRefs = if (current().kind == TokenKind.COLON) {
             advance()
-            parseSupertypeNames()
+            parseSupertypeRefs()
         } else {
             emptyList()
         }
+        val rawSupertypes = supertypeRefs.map { it.name }
         if (!isCompanion && rawSupertypes.isNotEmpty()) {
             supertypeRecords += RawSupertypeRecord(
                 fqName = fqName,
@@ -406,6 +800,7 @@ private class SingleFileSuspendScanner(
         val isSealed = "sealed" in modifiers
         val isValue = "value" in modifiers || "inline" in modifiers
         val isAnnotation = "annotation" in modifiers
+        val isAbstract = "abstract" in modifiers
         val ownerExcluded = isExcluded(name, relativeQualified, fqName)
         val shouldSkipSelf = visibility != Visibility.PUBLIC || isCompanion || isAnnotation || ownerExcluded
 
@@ -418,6 +813,8 @@ private class SingleFileSuspendScanner(
         }
 
         val functions = mutableListOf<SuspendFunctionDecl>()
+        val genericFunctions = mutableListOf<SuspendFunctionDecl>()
+        val declaredSuspendKeys = mutableSetOf<Pair<String, Int>>()
         if (current().kind == TokenKind.LBRACE) {
             if (isCompanion || isAnnotation || visibility != Visibility.PUBLIC) {
                 skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
@@ -449,6 +846,8 @@ private class SingleFileSuspendScanner(
                                 modifiers = memberMods,
                                 ownerTypeParams = ownerTypeParamSet,
                                 functions = functions,
+                                genericFunctions = genericFunctions,
+                                declaredSuspendKeys = declaredSuspendKeys,
                             )
                         }
                         checkIdentifier("val") || checkIdentifier("var") ||
@@ -463,6 +862,23 @@ private class SingleFileSuspendScanner(
                 }
                 if (current().kind == TokenKind.RBRACE) advance()
             }
+        }
+
+        if (!isCompanion && !isAnnotation && visibility == Visibility.PUBLIC) {
+            typeRecords += RawSuspendTypeRecord(
+                simpleName = name,
+                packageName = packageName,
+                enclosingNames = enclosingNames,
+                kind = ownerKind,
+                isAbstract = isAbstract,
+                shouldSkipSelf = shouldSkipSelf,
+                typeParameters = typeParameters,
+                supertypeRefs = supertypeRefs,
+                imports = imports.toMap(),
+                wildcardImports = wildcardImports.toList(),
+                declaredSuspendKeys = declaredSuspendKeys,
+                genericFunctions = genericFunctions,
+            )
         }
 
         if (!shouldSkipSelf && functions.isNotEmpty()) {
@@ -486,6 +902,8 @@ private class SingleFileSuspendScanner(
         modifiers: Set<String>,
         ownerTypeParams: Set<String>,
         functions: MutableList<SuspendFunctionDecl>,
+        genericFunctions: MutableList<SuspendFunctionDecl>,
+        declaredSuspendKeys: MutableSet<Pair<String, Int>>,
     ) {
         advance() // fun
         val isPublic = visibilityOf(modifiers) == Visibility.PUBLIC
@@ -520,25 +938,32 @@ private class SingleFileSuspendScanner(
         val isExprBodyWithoutReturnType = returnType == null && current().kind == TokenKind.EQUALS
         skipRestOfFunction()
 
+        if (isSuspend) declaredSuspendKeys += funName to params.size
         if (!isPublic || !isSuspend || isGenericFun || isInline || isExpect || isOperatorOrInfix) return
         if (hasVararg || isExprBodyWithoutReturnType) return
         if (returnType != null && containsUnsupportedType(returnType)) return
         if (params.any { containsUnsupportedType(it.type) }) return
-        if (params.any { KotlinObjCNaming.containsTypeParam(it.type, ownerTypeParams) }) return
-        if (returnType != null && KotlinObjCNaming.containsTypeParam(returnType, ownerTypeParams)) return
+
+        val usesOwnerTypeParam = params.any { KotlinObjCNaming.containsTypeParam(it.type, ownerTypeParams) } ||
+            (returnType != null && KotlinObjCNaming.containsTypeParam(returnType, ownerTypeParams))
 
         val customSwiftName = memberFunctionRenames[ownerFqName to funName]
-        functions += SuspendFunctionDecl(
+        val decl = SuspendFunctionDecl(
             name = funName,
             params = params,
             returnType = returnType?.takeUnless { it.name == "Unit" && !it.isNullable },
             isOverride = isOverride,
             swiftName = customSwiftName,
         )
+        if (usesOwnerTypeParam) {
+            genericFunctions += decl
+        } else {
+            functions += decl
+        }
     }
 
     private fun containsUnsupportedType(typeRef: KotlinTypeRef): Boolean {
-        if (typeRef.isStarProjection || typeRef.name == "Function") return true
+        if (typeRef.isStarProjection || (typeRef.isFunctionType && !typeRef.isTypedFunctionType)) return true
         return typeRef.typeArguments.any { containsUnsupportedType(it) }
     }
 
@@ -570,22 +995,16 @@ private class SingleFileSuspendScanner(
         }
     }
 
-    private fun parseSupertypeNames(): List<String> {
-        val names = mutableListOf<String>()
+    private fun parseSupertypeRefs(): List<KotlinTypeRef> {
+        val refs = mutableListOf<KotlinTypeRef>()
         while (!isAtEnd()) {
             if (current().kind == TokenKind.LBRACE || current().kind == TokenKind.RBRACE || checkIdentifier("where")) break
             if (isDeclarationStart()) break
             skipAnnotations()
-            val parts = mutableListOf<String>()
-            while (current().kind == TokenKind.IDENTIFIER) {
-                parts += current().text
-                advance()
-                if (current().kind == TokenKind.DOT) advance() else break
+            val ref = parseTypeRef()
+            if (ref.name.isNotEmpty() && !ref.isFunctionType) {
+                refs += ref
             }
-            if (parts.isNotEmpty()) {
-                names += parts.joinToString(".")
-            }
-            if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
             if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
             if (checkIdentifier("by")) {
                 advance()
@@ -604,7 +1023,95 @@ private class SingleFileSuspendScanner(
                 break
             }
         }
-        return names
+        return refs
+    }
+
+    private fun parseTypeParametersWithBounds(): LinkedHashMap<String, MutableList<KotlinTypeRef>> {
+        advance() // <
+        val bounds = linkedMapOf<String, MutableList<KotlinTypeRef>>()
+        while (!isAtEnd() && current().kind != TokenKind.GT) {
+            skipAnnotations()
+            while (current().kind == TokenKind.IDENTIFIER && current().text in setOf("in", "out", "reified")) {
+                advance()
+            }
+            if (current().kind != TokenKind.IDENTIFIER) {
+                advance()
+                continue
+            }
+            val paramName = current().text
+            advance()
+            val paramBounds = bounds.getOrPut(paramName) { mutableListOf() }
+            if (current().kind == TokenKind.COLON) {
+                advance()
+                paramBounds += parseTypeRef()
+            }
+            if (current().kind == TokenKind.COMMA) advance() else break
+        }
+        if (current().kind == TokenKind.GT) advance()
+        return bounds
+    }
+
+    private fun parseWhereBoundsInto(bounds: LinkedHashMap<String, MutableList<KotlinTypeRef>>) {
+        advance() // where
+        while (!isAtEnd() && current().kind == TokenKind.IDENTIFIER && peek(1).kind == TokenKind.COLON) {
+            val paramName = current().text
+            advance()
+            advance() // :
+            bounds.getOrPut(paramName) { mutableListOf() } += parseTypeRef()
+            if (current().kind == TokenKind.COMMA) advance() else break
+        }
+    }
+
+    private fun parseExtensionReceiverAndName(): Pair<KotlinTypeRef, String>? {
+        if (current().kind != TokenKind.IDENTIFIER) return null
+        val nameParts = mutableListOf<String>()
+        val typeArgs = mutableListOf<KotlinTypeRef>()
+        var isNullable = false
+        while (!isAtEnd() && current().kind == TokenKind.IDENTIFIER) {
+            if (nameParts.isNotEmpty() && peek(1).kind == TokenKind.LPAREN) {
+                val funName = current().text
+                advance()
+                return KotlinTypeRef(name = nameParts.joinToString("."), typeArguments = typeArgs, isNullable = isNullable) to funName
+            }
+            nameParts += current().text
+            advance()
+            if (current().kind == TokenKind.LT) {
+                advance() // <
+                while (!isAtEnd() && current().kind != TokenKind.GT) {
+                    typeArgs += parseTypeRef()
+                    if (current().kind == TokenKind.COMMA) advance() else break
+                }
+                if (current().kind == TokenKind.GT) advance()
+                while (current().kind == TokenKind.QUESTION) {
+                    isNullable = true
+                    advance()
+                }
+                if (current().kind != TokenKind.DOT) return null
+                advance()
+                if (current().kind != TokenKind.IDENTIFIER) return null
+                val funName = current().text
+                advance()
+                return KotlinTypeRef(name = nameParts.joinToString("."), typeArguments = typeArgs, isNullable = isNullable) to funName
+            }
+            if (current().kind == TokenKind.QUESTION) {
+                while (current().kind == TokenKind.QUESTION) {
+                    isNullable = true
+                    advance()
+                }
+                if (current().kind != TokenKind.DOT) return null
+                advance()
+                if (current().kind != TokenKind.IDENTIFIER) return null
+                val funName = current().text
+                advance()
+                return KotlinTypeRef(name = nameParts.joinToString("."), typeArguments = typeArgs, isNullable = isNullable) to funName
+            }
+            if (current().kind == TokenKind.DOT) {
+                advance()
+            } else {
+                return null
+            }
+        }
+        return null
     }
 
     private fun parseTypeParameterNames(): List<String> {
@@ -727,19 +1234,10 @@ private class SingleFileSuspendScanner(
             return KotlinTypeRef(name = "*", isStarProjection = true)
         }
         if (checkIdentifier("in") || checkIdentifier("out")) advance()
-        if (checkIdentifier("suspend")) advance()
+        val isSuspendFn = if (checkIdentifier("suspend")) { advance(); true } else false
 
         if (current().kind == TokenKind.LPAREN) {
-            skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
-            var isNullable = false
-            if (current().kind == TokenKind.ARROW) {
-                advance()
-                parseTypeRef()
-            } else if (current().kind == TokenKind.QUESTION) {
-                isNullable = true
-                advance()
-            }
-            return KotlinTypeRef(name = "Function", isNullable = isNullable)
+            return parseFunctionOrParenthesizedTypeRef(isSuspendFn)
         }
 
         val nameParts = mutableListOf<String>()
@@ -778,6 +1276,52 @@ private class SingleFileSuspendScanner(
         }
 
         return KotlinTypeRef(name = baseName, typeArguments = typeArgs, isNullable = isNullable)
+    }
+
+    private fun parseFunctionOrParenthesizedTypeRef(isSuspendFn: Boolean): KotlinTypeRef {
+        advance() // (
+        val paramTypes = mutableListOf<KotlinTypeRef>()
+        var allParsed = true
+        while (!isAtEnd() && current().kind != TokenKind.RPAREN) {
+            skipAnnotations()
+            if (current().kind == TokenKind.IDENTIFIER && peek(1).kind == TokenKind.COLON) {
+                advance()
+                advance()
+            }
+            val startIdx = idx
+            val paramType = parseTypeRef()
+            if (idx == startIdx) {
+                allParsed = false
+                advance()
+            } else {
+                paramTypes += paramType
+            }
+            if (current().kind == TokenKind.COMMA) advance()
+        }
+        if (current().kind == TokenKind.RPAREN) advance()
+
+        if (current().kind == TokenKind.ARROW) {
+            advance() // ->
+            val returnType = parseTypeRef()
+            if (!isSuspendFn && allParsed) {
+                return KotlinTypeRef(name = "Function", typeArguments = paramTypes + returnType, isNullable = false)
+            }
+            return KotlinTypeRef(name = "Function", isNullable = false)
+        }
+
+        val nullable = if (current().kind == TokenKind.QUESTION) {
+            advance()
+            true
+        } else {
+            false
+        }
+        if (paramTypes.size == 1 && paramTypes[0].isTypedFunctionType && !isSuspendFn) {
+            return paramTypes[0].copy(isNullable = paramTypes[0].isNullable || nullable)
+        }
+        if (paramTypes.size == 1 && !paramTypes[0].isFunctionType) {
+            return paramTypes[0].copy(isNullable = paramTypes[0].isNullable || nullable)
+        }
+        return KotlinTypeRef(name = "Function", isNullable = nullable)
     }
 
     private fun skipRestOfFunction() {

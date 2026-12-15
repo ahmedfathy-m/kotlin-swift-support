@@ -25,6 +25,8 @@ class SwiftSupportPipelineTest {
             sharedSrc.resolve("Route.kt").writeText(
                 """
                 package com.example
+                import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
+                @SwiftEnumRepresentable
                 sealed class Route {
                     data object Home : Route()
                     data class Detail(val id: Int) : Route()
@@ -95,8 +97,6 @@ class SwiftSupportPipelineTest {
         override val platformBitSize: Int = platformBitSize
         override val sealedEnums: SealedEnumsSettings = object : SealedEnumsSettings {
             override val enabled: Boolean = true
-            override val hideKotlinTypes: Boolean = true
-            override val enumSuffix: String = ""
             override val exclude: List<String> = exclude
         }
         override val enums: EnumsSettings = object : EnumsSettings {

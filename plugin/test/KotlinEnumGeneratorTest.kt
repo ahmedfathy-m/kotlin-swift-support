@@ -105,6 +105,7 @@ class KotlinEnumGeneratorTest {
 
                 enum class OrderStatus { OPEN, PAID, CANCELLED }
 
+                @SwiftEnumRepresentable
                 sealed interface OrderEvent {
                     data class FilterChanged(val status: OrderStatus?) : OrderEvent
                 }
@@ -212,8 +213,6 @@ class KotlinEnumGeneratorTest {
         override val generateSwift: Boolean = true
         override val sealedEnums: SealedEnumsSettings = object : SealedEnumsSettings {
             override val enabled: Boolean = true
-            override val hideKotlinTypes: Boolean = hideKotlinTypes
-            override val enumSuffix: String = ""
             override val exclude: List<String> = emptyList()
         }
         override val enums: EnumsSettings = object : EnumsSettings {

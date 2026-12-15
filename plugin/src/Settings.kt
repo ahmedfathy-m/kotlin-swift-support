@@ -125,18 +125,12 @@ interface SealedEnumsSettings {
     val enabled: Boolean get() = true
 
     /**
-     * When true, hides the original Kotlin sealed types and their subtypes via Clang API Notes
-     * (`SwiftPrivate: true`, `__`-prefixed) and exposes the generated Swift enums directly under
-     * the original Kotlin names (refining properties and functions that use them).
+     * Emits the `com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable` marker annotation
+     * into this module's generated Kotlin sources. Defaults to `true` for single-module setups; in
+     * multi-module projects set `false` on downstream modules that already receive the annotation
+     * from a shared/models module to avoid duplicate classes.
      */
-    val hideKotlinTypes: Boolean get() = true
-
-    /**
-     * Suffix appended to generated Swift enum names.
-     * Defaults to `""` when [hideKotlinTypes] is true (using original names like `LoadingState`),
-     * or `"Enum"` when [hideKotlinTypes] is false.
-     */
-    val enumSuffix: String get() = ""
+    val emitAnnotation: Boolean get() = true
 
     /** Simple names or fully-qualified names of sealed types to exclude from generation. */
     val exclude: List<String> get() = emptyList()
@@ -345,15 +339,37 @@ interface ResultsAndThrowsSettings {
 interface ObservablesSettings {
     /**
      * Generates a `@MainActor @Observable` Swift class for every Kotlin class annotated with
-     * [annotationName] (typically a ViewModel): each public `StateFlow` becomes a tracked property
-     * (public `MutableStateFlow`s become two-way), other public members are forwarded, and
-     * `AutoCloseable.close()` runs on `deinit`. The Swift class keeps the Kotlin class's name; the
-     * Kotlin class itself is exposed as `__Name` (via `kotlinObject`). Requires `flows`.
+     * `com.fathy.kotlinswiftsupport.annotations.Observable` (typically a ViewModel): each public
+     * `StateFlow` becomes a tracked property (public `MutableStateFlow`s become two-way), other
+     * public members are forwarded, and `AutoCloseable.close()` runs on `deinit`. The Swift class
+     * keeps the Kotlin class's name; the Kotlin class itself is exposed as `__Name` (via
+     * `kotlinObject`). Requires `flows`.
      */
     val enabled: Boolean get() = true
 
-    /** Simple or fully-qualified name of the marker annotation. */
-    val annotationName: String get() = "Observable"
+    /**
+     * Emits the `com.fathy.kotlinswiftsupport.annotations.Observable` marker annotation into this
+     * module's generated Kotlin sources. Defaults to `true` for single-module setups; in
+     * multi-module projects set `false` on downstream modules that already receive the annotation
+     * from a shared/models module to avoid duplicate classes.
+     */
+    val emitAnnotation: Boolean get() = true
+
+    /**
+     * Swift observation backend for generated observable classes:
+     * - `"swiftObservation"` (default): Apple's Observation framework (`import Observation`,
+     *   `@Observable`, iOS 17+ / macOS 14+).
+     * - `"combine"`: Combine's `ObservableObject` (`import Combine`, `@Published`, iOS 13+ / macOS 10.15+).
+     */
+    val type: String get() = "swiftObservation"
+
+    /**
+     * When `true`, every scanned Kotlin superclass of an `@Observable` class (stopping before
+     * interfaces and 3rd-party/external library classes such as `androidx.lifecycle.ViewModel`)
+     * is also treated as `@Observable` and generated with a matching Swift subclassing hierarchy.
+     * Defaults to `false`.
+     */
+    val traceInheritance: Boolean get() = false
 
     /** Simple names, relative qualified names, or fully-qualified names of annotated types to skip. */
     val exclude: List<String> get() = emptyList()

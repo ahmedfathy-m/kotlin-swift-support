@@ -125,6 +125,7 @@ class FoundationBridgeGeneratorTest {
             import kotlinx.coroutines.flow.Flow
             import kotlinx.coroutines.flow.StateFlow
 
+            @SwiftEnumRepresentable
             sealed interface CountdownEvent {
                 data class Started(val id: Uuid, val at: Instant, val remaining: Duration) : CountdownEvent
                 data object Expired : CountdownEvent
@@ -238,6 +239,7 @@ class FoundationBridgeGeneratorTest {
                 val chainedDay: LocalDate = LocalDate(2027, 1, 15).plus(1, DateTimeUnit.DAY),
             )
 
+            @SwiftEnumRepresentable
             sealed interface VenueEvent {
                 data class ChangeZone(val zone: TimeZone) : VenueEvent
                 data class Rename(val description: String) : VenueEvent
@@ -276,6 +278,7 @@ class FoundationBridgeGeneratorTest {
             """
             package com.example.event
 
+            @SwiftEnumRepresentable
             sealed interface DraftEvent {
                 data class Duplicate(val copy: String) : DraftEvent
             }
@@ -358,8 +361,6 @@ class FoundationBridgeGeneratorTest {
         override val generateSwift: Boolean = true
         override val sealedEnums: SealedEnumsSettings = object : SealedEnumsSettings {
             override val enabled: Boolean = true
-            override val hideKotlinTypes: Boolean = true
-            override val enumSuffix: String = ""
             override val exclude: List<String> = emptyList()
         }
         override val enums: EnumsSettings = object : EnumsSettings {

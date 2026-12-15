@@ -150,14 +150,14 @@ private class SingleFileSealedMemberParser(
 
         val modifiers = readModifiers()
         when {
-            checkIdentifier("class") -> parseDecl(isInterface = false, isObject = false, modifiers = modifiers, enclosingNames = enclosingNames)
-            checkIdentifier("interface") -> parseDecl(isInterface = true, isObject = false, modifiers = modifiers, enclosingNames = enclosingNames)
+            checkIdentifier("class") -> parseDecl(isInterface = false, isObject = false, modifiers = modifiers, enclosingNames = enclosingNames, enclosingAreNonGenericClasses = emptyList())
+            checkIdentifier("interface") -> parseDecl(isInterface = true, isObject = false, modifiers = modifiers, enclosingNames = enclosingNames, enclosingAreNonGenericClasses = emptyList())
             checkIdentifier("object") -> {
                 if (peek(1).kind == TokenKind.COLON || peek(1).kind == TokenKind.LBRACE) {
                     advance()
                     skipUntilBodyAndSkipBody()
                 } else {
-                    parseDecl(isInterface = false, isObject = true, modifiers = modifiers, enclosingNames = enclosingNames)
+                    parseDecl(isInterface = false, isObject = true, modifiers = modifiers, enclosingNames = enclosingNames, enclosingAreNonGenericClasses = emptyList())
                 }
             }
             checkIdentifier("fun") || checkIdentifier("val") || checkIdentifier("var") ||
@@ -176,6 +176,7 @@ private class SingleFileSealedMemberParser(
         isObject: Boolean,
         modifiers: Set<String>,
         enclosingNames: List<String>,
+        enclosingAreNonGenericClasses: List<Boolean>,
     ) {
         advance() // class / interface / object
         val isCompanion = "companion" in modifiers
@@ -250,20 +251,21 @@ private class SingleFileSealedMemberParser(
             } else {
                 advance() // {
                 val nestedScope = enclosingNames + name
+                val nestedFlags = enclosingAreNonGenericClasses + (!isInterface && !isObject && !isGeneric && fqName !in skipFqNames)
                 while (!isAtEnd() && current().kind != TokenKind.RBRACE) {
                     skipAnnotations()
                     if (isAtEnd() || current().kind == TokenKind.RBRACE) break
 
                     val memberMods = readModifiers()
                     when {
-                        checkIdentifier("class") -> parseDecl(false, false, memberMods, nestedScope)
-                        checkIdentifier("interface") -> parseDecl(true, false, memberMods, nestedScope)
+                        checkIdentifier("class") -> parseDecl(false, false, memberMods, nestedScope, nestedFlags)
+                        checkIdentifier("interface") -> parseDecl(true, false, memberMods, nestedScope, nestedFlags)
                         checkIdentifier("object") -> {
                             if (peek(1).kind == TokenKind.COLON || peek(1).kind == TokenKind.LBRACE) {
                                 advance()
                                 skipUntilBodyAndSkipBody()
                             } else {
-                                parseDecl(false, true, memberMods, nestedScope)
+                                parseDecl(false, true, memberMods, nestedScope, nestedFlags)
                             }
                         }
                         checkIdentifier("val") || checkIdentifier("var") -> {
@@ -295,6 +297,7 @@ private class SingleFileSealedMemberParser(
                 typeParameters = typeParameters,
                 properties = properties,
                 functions = functions,
+                enclosingAreNonGenericClasses = enclosingAreNonGenericClasses,
             )
         }
     }
@@ -464,8 +467,8 @@ private class SingleFileSealedMemberParser(
         skipRestOfFunction()
 
         if (!isPublic || isSuspend || isGenericFun || "override" in modifiers) return
-        if (returnType != null && (isFlowType(returnType) || returnType.name == "Function")) return
-        if (params.any { isFlowType(it.type) || it.type.name == "Function" }) return
+        if (returnType != null && (isFlowType(returnType) || isUnsupportedFunctionType(returnType))) return
+        if (params.any { isFlowType(it.type) || isUnsupportedFunctionType(it.type) }) return
         if (params.any { KotlinObjCNaming.containsTypeParam(it.type, ownerTypeParams) }) return
         if (returnType != null && KotlinObjCNaming.containsTypeParam(returnType, ownerTypeParams)) return
 
@@ -474,14 +477,16 @@ private class SingleFileSealedMemberParser(
             funName != "init" &&
             KotlinObjCNaming.isArcReservedMethodName(funName)
         val paramNeedsRefinement = params.any {
-            referencesAny(it.type, hiddenAllNames) ||
+            it.type.isTypedFunctionType ||
+                referencesAny(it.type, hiddenAllNames) ||
                 SwiftValueBridge.needsValueClassRefinement(it.type, valueClassMap) ||
                 (allowPrimitiveRefinement && SwiftValueBridge.needsPrimitiveRefinement(it.type, bitSize)) ||
                 (allowFoundationRefinement && SwiftValueBridge.needsFoundationRefinement(it.type, foundationConfig)) ||
                 (allowDefaultArgs && it.rawDefaultExpr != null)
         }
         val returnNeedsRefinement = returnType != null && (
-            referencesAny(returnType, sealedTypeNames) ||
+            returnType.isTypedFunctionType ||
+                referencesAny(returnType, sealedTypeNames) ||
                 SwiftValueBridge.needsValueClassRefinement(returnType, valueClassMap) ||
                 (allowPrimitiveRefinement && SwiftValueBridge.needsPrimitiveRefinement(returnType, bitSize)) ||
                 (allowFoundationRefinement && SwiftValueBridge.needsFoundationRefinement(returnType, foundationConfig))
@@ -575,6 +580,10 @@ private class SingleFileSealedMemberParser(
         }.trim()
     }
 
+    private fun isUnsupportedFunctionType(typeRef: KotlinTypeRef): Boolean =
+        (typeRef.isFunctionType && !typeRef.isTypedFunctionType) ||
+            typeRef.typeArguments.any { isUnsupportedFunctionType(it) }
+
     private fun isFlowType(typeRef: KotlinTypeRef): Boolean {
         val simple = typeRef.name.substringAfterLast('.')
         return simple in FLOW_TYPE_NAMES
@@ -633,12 +642,9 @@ private class SingleFileSealedMemberParser(
             return KotlinTypeRef("*", isStarProjection = true)
         }
         if (current().kind == TokenKind.IDENTIFIER && (current().text == "out" || current().text == "in")) advance()
-        if (checkIdentifier("suspend")) advance()
+        val isSuspendFn = if (checkIdentifier("suspend")) { advance(); true } else false
         if (current().kind == TokenKind.LPAREN) {
-            skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
-            if (current().kind == TokenKind.ARROW) { advance(); parseTypeRef() }
-            val nullable = if (current().kind == TokenKind.QUESTION) { advance(); true } else false
-            return KotlinTypeRef("Function", isNullable = nullable)
+            return parseFunctionOrParenthesizedTypeRef(isSuspendFn)
         }
         if (current().kind != TokenKind.IDENTIFIER) return null
 
@@ -669,6 +675,46 @@ private class SingleFileSealedMemberParser(
             return KotlinTypeRef("Function", isNullable = nullable)
         }
         return KotlinTypeRef(parts.joinToString("."), args, nullable)
+    }
+
+    private fun parseFunctionOrParenthesizedTypeRef(isSuspendFn: Boolean): KotlinTypeRef {
+        advance() // (
+        val paramTypes = mutableListOf<KotlinTypeRef>()
+        var allParsed = true
+        while (!isAtEnd() && current().kind != TokenKind.RPAREN) {
+            skipAnnotations()
+            if (current().kind == TokenKind.IDENTIFIER && peek(1).kind == TokenKind.COLON) {
+                advance()
+                advance()
+            }
+            val paramType = parseTypeRef()
+            if (paramType != null) {
+                paramTypes += paramType
+            } else {
+                allParsed = false
+                skipToNextParamOrEnd()
+            }
+            if (current().kind == TokenKind.COMMA) advance()
+        }
+        if (current().kind == TokenKind.RPAREN) advance()
+
+        if (current().kind == TokenKind.ARROW) {
+            advance() // ->
+            val returnType = parseTypeRef()
+            if (!isSuspendFn && allParsed && returnType != null) {
+                return KotlinTypeRef("Function", typeArguments = paramTypes + returnType, isNullable = false)
+            }
+            return KotlinTypeRef("Function", isNullable = false)
+        }
+
+        val nullable = if (current().kind == TokenKind.QUESTION) { advance(); true } else false
+        if (paramTypes.size == 1 && paramTypes[0].isTypedFunctionType && !isSuspendFn) {
+            return paramTypes[0].copy(isNullable = paramTypes[0].isNullable || nullable)
+        }
+        if (paramTypes.size == 1 && !paramTypes[0].isFunctionType) {
+            return paramTypes[0].copy(isNullable = paramTypes[0].isNullable || nullable)
+        }
+        return KotlinTypeRef("Function", isNullable = nullable)
     }
 
     private fun skipRestOfProperty(): Boolean {

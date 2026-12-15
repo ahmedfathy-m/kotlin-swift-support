@@ -22,6 +22,7 @@ class ImmutableValidatorTest {
     private val loadingState = """
         package com.example.base
 
+        @SwiftEnumRepresentable
         sealed interface LoadingState<out T> {
             data object Idle : LoadingState<Nothing>
             data class Loaded<T>(val value: T) : LoadingState<T>
@@ -237,6 +238,7 @@ class ImmutableValidatorTest {
 
             class Page<T>(val items: List<T>)
 
+            @SwiftEnumRepresentable
             sealed class Route {
                 data object Home : Route()
                 data class Detail(val ticketID: Long) : Route()
@@ -315,8 +317,6 @@ class ImmutableValidatorTest {
         override val generateSwift: Boolean = true
         override val sealedEnums: SealedEnumsSettings = object : SealedEnumsSettings {
             override val enabled: Boolean = true
-            override val hideKotlinTypes: Boolean = true
-            override val enumSuffix: String = ""
             override val exclude: List<String> = emptyList()
         }
         override val enums: EnumsSettings = object : EnumsSettings {

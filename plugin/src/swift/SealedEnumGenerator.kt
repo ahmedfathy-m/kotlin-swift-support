@@ -23,33 +23,25 @@ data class GeneratedSwiftFile(
 
 class SealedEnumGenerator(
     private val objcPrefix: String = "IosApp",
-    private val hideKotlinTypes: Boolean = true,
-    enumSuffix: String = "",
     private val bitSize: PlatformBitSize = PlatformBitSize.BITS_64,
     private val refinePrimitives: Boolean = true,
     private val generateDefaultArgs: Boolean = false,
     private val foundationConfig: FoundationConfig = FoundationConfig.DEFAULT,
     private val foundationExcludes: Set<String> = emptySet(),
 ) {
-    private val effectiveSuffix: String = when {
-        enumSuffix.isNotEmpty() -> enumSuffix
-        hideKotlinTypes -> ""
-        else -> "Enum"
-    }
-
     /**
      * Builds the map of Kotlin sealed type names (and subtype names) -> generated Swift enum names
-     * when [hideKotlinTypes] is enabled.
+     * for hierarchies annotated with `@SwiftEnumRepresentable`.
      */
     fun buildHiddenSealedEnumMap(
         hierarchies: List<SealedHierarchy>,
         customTypeNames: Map<String, String> = emptyMap(),
     ): Map<String, String> {
-        if (!hideKotlinTypes) return emptyMap()
         val map = mutableMapOf<String, String>()
         for (h in hierarchies) {
+            if (!h.isSwiftEnumRepresentable) continue
             val exportedParent = KotlinObjCNaming.exportedTypeName(h.enclosingNames, h.simpleName)
-            val enumName = customTypeNames[h.fqName] ?: "$exportedParent$effectiveSuffix"
+            val enumName = customTypeNames[h.fqName] ?: exportedParent
             map[h.simpleName] = enumName
             map[h.relativeQualifiedName] = enumName
             map[h.fqName] = enumName
@@ -108,7 +100,7 @@ class SealedEnumGenerator(
 
         val memberSections = memberOwners.map { owner ->
             val ownerName = renamedTypeMap[owner.fqName]
-                ?: KotlinObjCNaming.exportedTypeName(owner.enclosingNames, owner.simpleName)
+                ?: exportedOwnerSwiftName(owner)
             val ownerFoundationConfig = if (isFoundationExcluded(owner.simpleName, owner.relativeQualifiedName, owner.fqName)) {
                 FoundationConfig.DISABLED
             } else {
@@ -166,9 +158,9 @@ class SealedEnumGenerator(
     }
 
     internal fun buildSubtypeHiddenSwiftNames(hierarchies: List<SealedHierarchy>): Map<String, String> {
-        if (!hideKotlinTypes) return emptyMap()
         val map = mutableMapOf<String, String>()
         for (h in hierarchies) {
+            if (!h.isSwiftEnumRepresentable) continue
             for (sub in h.subtypes) {
                 val flat = KotlinObjCNaming.exportedTypeName(sub.enclosingNames, sub.simpleName)
                 val hidden = "__$flat"
@@ -186,22 +178,21 @@ class SealedEnumGenerator(
         memberOwners: List<SealedMemberOwner>,
         apiNotes: ApiNotesBuilder,
     ) {
-        if (hideKotlinTypes) {
-            for (h in hierarchies) {
-                val parentFlat = KotlinObjCNaming.exportedTypeName(h.enclosingNames, h.simpleName)
+        for (h in hierarchies) {
+            if (!h.isSwiftEnumRepresentable) continue
+            val parentFlat = KotlinObjCNaming.exportedTypeName(h.enclosingNames, h.simpleName)
+            apiNotes.hideType(
+                objcName = "$objcPrefix$parentFlat",
+                swiftName = "__$parentFlat",
+                isProtocol = h.kind == SealedKind.INTERFACE,
+            )
+            for (sub in h.subtypes) {
+                val subFlat = KotlinObjCNaming.exportedTypeName(sub.enclosingNames, sub.simpleName)
                 apiNotes.hideType(
-                    objcName = "$objcPrefix$parentFlat",
-                    swiftName = "__$parentFlat",
-                    isProtocol = h.kind == SealedKind.INTERFACE,
+                    objcName = "$objcPrefix$subFlat",
+                    swiftName = "__$subFlat",
+                    isProtocol = sub.kind == SubtypeKind.SEALED_INTERFACE,
                 )
-                for (sub in h.subtypes) {
-                    val subFlat = KotlinObjCNaming.exportedTypeName(sub.enclosingNames, sub.simpleName)
-                    apiNotes.hideType(
-                        objcName = "$objcPrefix$subFlat",
-                        swiftName = "__$subFlat",
-                        isProtocol = sub.kind == SubtypeKind.SEALED_INTERFACE,
-                    )
-                }
             }
         }
 
@@ -235,7 +226,221 @@ class SealedEnumGenerator(
             relativeQualifiedName in foundationExcludes ||
             fqName in foundationExcludes
 
+    private fun exportedOwnerSwiftName(owner: SealedMemberOwner): String {
+        if (owner.enclosingNames.isEmpty()) return owner.simpleName
+        val allNonGenericClasses = owner.enclosingAreNonGenericClasses.size == owner.enclosingNames.size &&
+            owner.enclosingAreNonGenericClasses.all { it }
+        return if (allNonGenericClasses) {
+            (owner.enclosingNames + owner.simpleName).joinToString(".")
+        } else {
+            KotlinObjCNaming.exportedTypeName(owner.enclosingNames, owner.simpleName)
+        }
+    }
+
     private fun renderHierarchyBody(
+        hierarchy: SealedHierarchy,
+        parentExportedName: String,
+        customEnumName: String?,
+        interfaceNames: Set<String>,
+        hiddenEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        usedFoundationTypes: MutableSet<FoundationTypeKind>?,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+        kdoc: KDocIndex,
+    ): String {
+        if (!hierarchy.isSwiftEnumRepresentable) {
+            return renderProjectionHierarchyBody(
+                hierarchy = hierarchy,
+                parentExportedName = parentExportedName,
+                customEnumName = customEnumName,
+                renamedTypeMap = renamedTypeMap,
+                kdoc = kdoc,
+            )
+        }
+        return renderRepresentableHierarchyBody(
+            hierarchy = hierarchy,
+            parentExportedName = parentExportedName,
+            customEnumName = customEnumName,
+            interfaceNames = interfaceNames,
+            hiddenEnumMap = hiddenEnumMap,
+            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+            usedFoundationTypes = usedFoundationTypes,
+            renamedTypeMap = renamedTypeMap,
+            valueClassMap = valueClassMap,
+            kdoc = kdoc,
+        )
+    }
+
+    /**
+     * Renders an unannotated sealed hierarchy using the SKIE / Swift Export projection style:
+     * keeps the Kotlin classes/protocols visible, emits a `<Name>Sealed` enum whose cases wrap
+     * the actual Kotlin subtype instances (including `object` / `data object` instances), and
+     * exposes a `sealedEnum()` extension method.
+     */
+    private fun renderProjectionHierarchyBody(
+        hierarchy: SealedHierarchy,
+        parentExportedName: String,
+        customEnumName: String?,
+        renamedTypeMap: Map<String, String>,
+        kdoc: KDocIndex,
+    ): String = buildString {
+        val kotlinParentSwiftName = renamedTypeMap[hierarchy.fqName] ?: parentExportedName
+        val enumName = "${customEnumName ?: kotlinParentSwiftName}$UNANNOTATED_ENUM_SUFFIX"
+        val parentIsNonGenericClass = hierarchy.kind == SealedKind.CLASS && !hierarchy.isGeneric
+
+        // Only parent type parameters that appear on at least one generic non-interface subtype
+        // need to be parameterized on `<Name>Sealed` (GADTs with concrete subtypes stay non-generic).
+        val usedParentTypeParamNames = linkedSetOf<String>()
+        for (subtype in hierarchy.subtypes) {
+            if (subtype.typeParameters.isNotEmpty() && subtype.kind != SubtypeKind.SEALED_INTERFACE) {
+                usedParentTypeParamNames += buildTypeParamSubstitutions(hierarchy, subtype).values
+            }
+        }
+        val usedParentTypeParams = hierarchy.typeParameters.filter { it.name in usedParentTypeParamNames }
+
+        val enumGenericDeclClause = if (usedParentTypeParams.isNotEmpty()) {
+            "<${usedParentTypeParams.joinToString(", ") { "${it.name}: AnyObject" }}>"
+        } else {
+            ""
+        }
+        val enumGenericRefClause = if (usedParentTypeParams.isNotEmpty()) {
+            "<${usedParentTypeParams.joinToString(", ") { it.name }}>"
+        } else {
+            ""
+        }
+
+        // Kotlin classes/objects inherit NSObject (Hashable); `any Protocol` existentials do not.
+        val isHashable = hierarchy.subtypes.none { it.kind == SubtypeKind.SEALED_INTERFACE }
+        val conformanceClause = if (isHashable) ": Hashable" else ""
+
+        data class ProjectionCase(
+            val subtype: SealedSubtype,
+            val caseName: String,
+            val payloadType: String,
+            val matchType: String,
+            val returnExpr: String,
+        )
+
+        val cases = hierarchy.subtypes.map { subtype ->
+            val caseName = KotlinObjCNaming.toSwiftCaseName(subtype.simpleName)
+            val baseSubtypeSwiftName = unannotatedSubtypeSwiftName(
+                hierarchy = hierarchy,
+                kotlinParentSwiftName = kotlinParentSwiftName,
+                subtype = subtype,
+                parentIsNonGenericClass = parentIsNonGenericClass,
+                renamedTypeMap = renamedTypeMap,
+            )
+            val typeSubstitutions = buildTypeParamSubstitutions(hierarchy, subtype)
+            val isGenericClassSubtype = subtype.typeParameters.isNotEmpty() && subtype.kind != SubtypeKind.SEALED_INTERFACE
+
+            val payloadType = when {
+                subtype.kind == SubtypeKind.SEALED_INTERFACE -> "any $baseSubtypeSwiftName"
+                isGenericClassSubtype -> {
+                    val args = subtype.typeParameters.joinToString(", ") { tp ->
+                        typeSubstitutions[tp.name] ?: "AnyObject"
+                    }
+                    "$baseSubtypeSwiftName<$args>"
+                }
+                else -> baseSubtypeSwiftName
+            }
+            val matchType = when {
+                subtype.kind == SubtypeKind.SEALED_INTERFACE -> "any $baseSubtypeSwiftName"
+                isGenericClassSubtype -> {
+                    val erasedArgs = subtype.typeParameters.joinToString(", ") { "AnyObject" }
+                    "$baseSubtypeSwiftName<$erasedArgs>"
+                }
+                else -> baseSubtypeSwiftName
+            }
+            val returnExpr = if (isGenericClassSubtype && payloadType != matchType) {
+                "unsafeBitCast(item, to: $payloadType.self)"
+            } else {
+                "item"
+            }
+            ProjectionCase(
+                subtype = subtype,
+                caseName = caseName,
+                payloadType = payloadType,
+                matchType = matchType,
+                returnExpr = returnExpr,
+            )
+        }
+
+        // 1. Projection enum declaration (`<Name>Sealed`).
+        appendDocComment(kdoc.typeDoc(hierarchy.fqName), includeParams = false, includeReturns = false)
+        appendLine("public enum $enumName$enumGenericDeclClause$conformanceClause {")
+        for (c in cases) {
+            appendDocComment(kdoc.typeDoc(c.subtype.fqName), indent = "    ", includeParams = false, includeReturns = false)
+            appendLine("    case ${c.caseName}(${c.payloadType})")
+        }
+        appendLine("}")
+
+        // 2. `sealedEnum()` extension method.
+        // Match concrete subtypes before nested sealed subtypes so a broader super-interface cannot shadow.
+        val switchCases = cases.sortedBy {
+            it.subtype.kind == SubtypeKind.SEALED_CLASS || it.subtype.kind == SubtypeKind.SEALED_INTERFACE
+        }
+        val methodSig = if (usedParentTypeParams.isEmpty()) {
+            "func sealedEnum() -> $enumName"
+        } else {
+            val genericParams = usedParentTypeParams.joinToString(", ") { "${it.name}: AnyObject" }
+            val typeArgs = if (usedParentTypeParams.size == 1) {
+                val name = usedParentTypeParams[0].name
+                "as _: $name.Type = $name.self"
+            } else {
+                usedParentTypeParams.joinToString(", ") { p ->
+                    val label = p.name.lowercase()
+                    "$label _: ${p.name}.Type = ${p.name}.self"
+                }
+            }
+            "func sealedEnum<$genericParams>($typeArgs) -> $enumName$enumGenericRefClause"
+        }
+
+        appendLine()
+        val needsMarkerProtocol = hierarchy.kind == SealedKind.CLASS && hierarchy.isGeneric
+        val switchExpr = if (needsMarkerProtocol) "self as AnyObject" else "self"
+        if (needsMarkerProtocol) {
+            val protocolName = "_${parentExportedName}SealedProjection"
+            appendLine("public protocol $protocolName {}")
+            appendLine("extension $kotlinParentSwiftName: $protocolName {}")
+            appendLine("public extension $protocolName {")
+        } else {
+            appendLine("public extension $kotlinParentSwiftName {")
+        }
+        appendLine("    $methodSig {")
+        appendLine("        switch $switchExpr {")
+        for (c in switchCases) {
+            appendLine("        case let item as ${c.matchType}:")
+            appendLine("            return .${c.caseName}(${c.returnExpr})")
+        }
+        appendLine("        default:")
+        appendLine("            fatalError(\"Unhandled $kotlinParentSwiftName subtype: \\(type(of: self))\")")
+        appendLine("        }")
+        appendLine("    }")
+        appendLine("}")
+    }
+
+    private fun unannotatedSubtypeSwiftName(
+        hierarchy: SealedHierarchy,
+        kotlinParentSwiftName: String,
+        subtype: SealedSubtype,
+        parentIsNonGenericClass: Boolean,
+        renamedTypeMap: Map<String, String>,
+    ): String {
+        renamedTypeMap[subtype.fqName]?.let { return it }
+        if (parentIsNonGenericClass && subtype.enclosingNames == hierarchy.enclosingNames + hierarchy.simpleName) {
+            return "$kotlinParentSwiftName.${subtype.simpleName}"
+        }
+        return KotlinObjCNaming.exportedSubtypeName(
+            parentEnclosingNames = hierarchy.enclosingNames,
+            parentSimpleName = hierarchy.simpleName,
+            parentIsNonGenericClass = parentIsNonGenericClass,
+            subtypeEnclosingNames = subtype.enclosingNames,
+            subtypeSimpleName = subtype.simpleName,
+        )
+    }
+
+    private fun renderRepresentableHierarchyBody(
         hierarchy: SealedHierarchy,
         parentExportedName: String,
         customEnumName: String?,
@@ -252,8 +457,8 @@ class SealedEnumGenerator(
         } else {
             foundationConfig
         }
-        val enumName = customEnumName ?: "$parentExportedName$effectiveSuffix"
-        val kotlinParentSwiftName = if (hideKotlinTypes) "__$parentExportedName" else parentExportedName
+        val enumName = customEnumName ?: parentExportedName
+        val kotlinParentSwiftName = "__$parentExportedName"
         val parentTypeParamNames = hierarchy.typeParameters.map { it.name }.toSet()
         val parentIsNonGenericClass = hierarchy.kind == SealedKind.CLASS && !hierarchy.isGeneric
         val genericClause = if (hierarchy.isGeneric) {
@@ -344,8 +549,7 @@ class SealedEnumGenerator(
                         }
                         SubtypeKind.SEALED_CLASS, SubtypeKind.SEALED_INTERFACE -> {
                             appendLine("        case .$caseName(let value):")
-                            val expr = if (hideKotlinTypes) "value.sealedValue" else "value"
-                            appendLine("            return ${erased(expr)}")
+                            appendLine("            return ${erased("value.sealedValue")}")
                         }
                         SubtypeKind.CLASS, SubtypeKind.DATA_CLASS -> {
                             if (fields.isEmpty()) {
@@ -429,69 +633,6 @@ class SealedEnumGenerator(
             appendLine()
             appendLine("extension $enumName: Equatable where $eqWhere {}")
             appendLine("extension $enumName: Hashable where $hashWhere {}")
-        }
-
-        // When NOT hiding Kotlin types, also emit `extension Foo { var `enum` / func `enum` }`.
-        if (!hideKotlinTypes) {
-            appendLine()
-            appendLine("public extension $kotlinParentSwiftName {")
-            when {
-                hierarchy.isGeneric && hierarchy.kind == SealedKind.INTERFACE -> {
-                    val typeParams = hierarchy.typeParameters.joinToString(", ") { it.name }
-                    val typeArgs = if (hierarchy.typeParameters.size == 1) {
-                        val name = hierarchy.typeParameters[0].name
-                        "as _: $name.Type = $name.self"
-                    } else {
-                        hierarchy.typeParameters.joinToString(", ") { p ->
-                            val label = p.name.lowercase()
-                            "$label _: ${p.name}.Type = ${p.name}.self"
-                        }
-                    }
-                    appendLine("    func `enum`<$typeParams>($typeArgs) -> $enumName$genericClause {")
-                }
-                else -> {
-                    appendLine("    var `enum`: $enumName$genericClause {")
-                }
-            }
-            if (conformsToSealed) {
-                val argExpr = if (hierarchy.isGeneric && hierarchy.kind == SealedKind.CLASS) {
-                    "self as! $sealedKotlinType"
-                } else {
-                    "self"
-                }
-                appendLine("        $enumName._fromSealed($argExpr)")
-            } else {
-                val switchExpr = if (hierarchy.isGeneric && hierarchy.kind == SealedKind.CLASS) {
-                    "self as AnyObject"
-                } else {
-                    "self"
-                }
-                appendLine("        switch $switchExpr {")
-                for (subtype in hierarchy.subtypes) {
-                    val caseName = KotlinObjCNaming.toSwiftCaseName(subtype.simpleName)
-                    val subtypeSwiftName = subtypeKotlinSwiftName(hierarchy, subtype, parentIsNonGenericClass)
-                    val matchType = if (subtype.typeParameters.isNotEmpty() && subtype.kind != SubtypeKind.SEALED_INTERFACE) {
-                        val erasedArgs = subtype.typeParameters.joinToString(", ") { "AnyObject" }
-                        "$subtypeSwiftName<$erasedArgs>"
-                    } else {
-                        subtypeSwiftName
-                    }
-                    val fields = subtypeFieldMap.getValue(subtype)
-                    if (fields.isEmpty()) {
-                        appendLine("        case _ as $matchType:")
-                        appendLine("            return .$caseName")
-                    } else {
-                        appendLine("        case let item as $matchType:")
-                        val args = fields.joinToString(", ") { "${it.label}: ${it.extractionExpr}" }
-                        appendLine("            return .$caseName($args)")
-                    }
-                }
-                appendLine("        default:")
-                appendLine("            fatalError(\"Unhandled $kotlinParentSwiftName subtype: \\(type(of: self))\")")
-                appendLine("        }")
-            }
-            appendLine("    }")
-            appendLine("}")
         }
     }
 
@@ -701,17 +842,8 @@ class SealedEnumGenerator(
         subtype: SealedSubtype,
         parentIsNonGenericClass: Boolean,
     ): String {
-        if (hideKotlinTypes) {
-            val flat = KotlinObjCNaming.exportedTypeName(subtype.enclosingNames, subtype.simpleName)
-            return "__$flat"
-        }
-        return KotlinObjCNaming.exportedSubtypeName(
-            parentEnclosingNames = hierarchy.enclosingNames,
-            parentSimpleName = hierarchy.simpleName,
-            parentIsNonGenericClass = parentIsNonGenericClass,
-            subtypeEnclosingNames = subtype.enclosingNames,
-            subtypeSimpleName = subtype.simpleName,
-        )
+        val flat = KotlinObjCNaming.exportedTypeName(subtype.enclosingNames, subtype.simpleName)
+        return "__$flat"
     }
 
     private fun canConformToSealed(hierarchy: SealedHierarchy): Boolean =
@@ -818,26 +950,17 @@ class SealedEnumGenerator(
     ): List<DestructuredField> {
         if (subtype.kind == SubtypeKind.SEALED_CLASS || subtype.kind == SubtypeKind.SEALED_INTERFACE) {
             val exported = KotlinObjCNaming.exportedTypeName(subtype.enclosingNames, subtype.simpleName)
-            val subEnumName = hiddenEnumMap[subtype.fqName] ?: "$exported$effectiveSuffix"
-            val swiftType = if (hideKotlinTypes) {
-                val args = if (subtype.typeParameters.isNotEmpty()) {
-                    "<${subtype.typeParameters.joinToString(", ") { typeSubstitutions[it.name] ?: it.name }}>"
-                } else ""
-                "$subEnumName$args"
-            } else if (subtype.kind == SubtypeKind.SEALED_INTERFACE) {
-                "any $exported"
-            } else if (subtype.typeParameters.isNotEmpty()) {
-                val args = subtype.typeParameters.joinToString(", ") { typeSubstitutions[it.name] ?: it.name }
-                "$exported<$args>"
+            val subEnumName = hiddenEnumMap[subtype.fqName] ?: exported
+            val args = if (subtype.typeParameters.isNotEmpty()) {
+                "<${subtype.typeParameters.joinToString(", ") { typeSubstitutions[it.name] ?: it.name }}>"
             } else {
-                exported
+                ""
             }
-            val extraction = if (hideKotlinTypes) "$subEnumName._fromSealed(item)" else "item"
             return listOf(
                 DestructuredField(
                     label = "value",
-                    swiftType = swiftType,
-                    extractionExpr = extraction,
+                    swiftType = "$subEnumName$args",
+                    extractionExpr = "$subEnumName._fromSealed(item)",
                 ),
             )
         }
@@ -935,5 +1058,30 @@ class SealedEnumGenerator(
         val mappedName = substitutions[typeRef.name] ?: typeRef.name
         val mappedArgs = typeRef.typeArguments.map { substituteTypeParams(it, substitutions) }
         return typeRef.copy(name = mappedName, typeArguments = mappedArgs)
+    }
+
+    companion object {
+        const val ANNOTATION_NAME = "SwiftEnumRepresentable"
+        const val ANNOTATION_PACKAGE = "com.fathy.kotlinswiftsupport.annotations"
+        const val ANNOTATION_FQ_NAME = "$ANNOTATION_PACKAGE.$ANNOTATION_NAME"
+        const val KOTLIN_ANNOTATION_FILE_NAME = "KotlinSwiftEnumRepresentableAnnotation.kt"
+        const val UNANNOTATED_ENUM_SUFFIX = "Sealed"
+
+        fun generateKotlinAnnotation(): String = """
+            // Generated by kotlin-swift-support. Do not edit manually.
+            package $ANNOTATION_PACKAGE
+
+            /**
+             * Marks a public Kotlin `sealed class` or `sealed interface` to be hidden from Swift via Clang
+             * API Notes and replaced directly by a same-named, destructured Swift `enum` conforming to
+             * `Sealed`.
+             *
+             * Sealed hierarchies without this annotation remain visible in Swift under their Kotlin types
+             * and receive a `<Name>Sealed` projection enum with a `sealedEnum()` extension method.
+             */
+            @Target(AnnotationTarget.CLASS)
+            @Retention(AnnotationRetention.SOURCE)
+            public annotation class $ANNOTATION_NAME
+        """.trimIndent() + "\n"
     }
 }

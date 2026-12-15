@@ -7,11 +7,12 @@ Local Kotlin Toolchain plugin (`jvm/amper-plugin`) that generates Swift interop 
 ### Sealed classes & interfaces -> Swift enums (`sealedEnums`)
 Scans public Kotlin `sealed class` and `sealed interface` hierarchies (including subtypes declared in separate files within the same package) and generates a consolidated `SealedEnums.swift` + Clang API Notes (`KotlinModules.apinotes`):
 
-- **Hidden Kotlin types (`hideKotlinTypes: true`, default):** Marks every Kotlin sealed parent and subtype `SwiftPrivate: true` (`__LoadingState`, `__LoadingStateIdle`, `__AppRoute`, `__PostDetailRoute`, ...) in `KotlinModules.apinotes`, exposing only the generated Swift enums under the exact original Kotlin names (`LoadingState<T>`, `AppRoute`, `AppError`, `PostsListViewEvent`, `LaunchViewEffect`, ...). Empty sealed interfaces (such as empty `ViewEffect`s) are emitted as uninhabited `Sealed, Hashable` enums.
-- **Refined properties & functions:** Properties and non-`suspend` functions on public classes/interfaces/objects whose signatures reference hidden sealed types (e.g., `PostsListViewState.content`, `RefreshableViewState.refreshState`, `RootViewState.backStack`, `KoinBridge.postDetailViewModel(route:)`) are marked `SwiftPrivate: true` and replaced with exact-name Swift wrappers returning/accepting the Swift enums directly — no `.enum` / `.enum(as:)` calls in Swift code.
-- **`protocol Sealed` conformance:** Every generated enum conforms to `Sealed` (`associatedtype SealedType`, `var sealedValue: SealedType { get }`, `static func _fromSealed(_ value: SealedType) -> Self`) for seamless two-way bridging (including `Void` <-> `KotlinUnit` and inside `KotlinFlow<Effect>`).
-- **Destructured associated values:** `data object` / property-less subtypes become payload-less cases (`case idle`); subtypes with public `val`/`var` primary-constructor properties become destructured associated values (`case loaded(value: T)`, `case custom(n1: Int32, s2: String)`).
-- **Legacy side-by-side mode (`hideKotlinTypes: false`):** Keeps Kotlin sealed types visible and emits `*Enum` types with `.enum` / `.enum(as:)` extensions.
+- **Direct-name Swift enums (`@SwiftEnumRepresentable`):** Marks annotated Kotlin sealed parents and subtypes `SwiftPrivate: true` (`__LoadingState`, `__LoadingStateIdle`, `__AppRoute`, `__PostDetailRoute`, ...) in `KotlinModules.apinotes`, exposing only the generated Swift enums under the exact original Kotlin names (`LoadingState<T>`, `AppRoute`, `AppError`, `PostsListViewEvent`, `LaunchViewEffect`, ...). Empty `@SwiftEnumRepresentable` sealed interfaces (such as empty `ViewEffect`s) are emitted as uninhabited `Sealed, Hashable` enums.
+  - **Refined properties & functions:** Properties and non-`suspend` functions on public classes/interfaces/objects whose signatures reference `@SwiftEnumRepresentable` sealed types are marked `SwiftPrivate: true` and replaced with exact-name Swift wrappers returning/accepting the Swift enums directly.
+  - **`protocol Sealed` conformance:** Every constructible enum conforms to `Sealed` (`associatedtype SealedType`, `var sealedValue: SealedType { get }`, `static func _fromSealed(_ value: SealedType) -> Self`) for seamless two-way bridging (including `Void` <-> `KotlinUnit` and inside `KotlinFlow<Effect>`).
+  - **Destructured associated values:** `data object` / property-less subtypes become payload-less cases (`case idle`); subtypes with public `val`/`var` primary-constructor properties become destructured associated values (`case loaded(value: T)`).
+- **Projection mode (unannotated sealed types):** Keeps unannotated Kotlin sealed types visible (not hidden in API Notes) and generates a `<Name>Sealed` projection enum whose cases wrap the actual Kotlin subtype instances (including `object` / `data object` payloads) plus a `sealedEnum()` extension method (using a `_<Name>SealedProjection` marker protocol for generic Objective-C classes and zero-arg `sealedEnum()` for non-generic and GADT hierarchies).
+- **Annotation emission & validation:** Emits `com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable` when `sealedEnums.emitAnnotation: true` (set `false` on downstream modules in multi-module projects). Validates in both `generateSwift` modes that `@SwiftEnumRepresentable` is only applied to public sealed classes/interfaces and that nested sealed subtypes of an annotated parent are also annotated.
 
 ### Kotlin `enum class` -> Native Swift `enum` (`enums`)
 Scans public Kotlin `enum class` declarations and generates native Swift `enum`s in `KotlinEnums.swift` + Clang API Notes (`KotlinModules.apinotes`):
@@ -122,7 +123,7 @@ Kotlin/Native exports `kotlin.Result<T>` (a `value class`) as `Any?`, `@Throws` 
 - **No double wrapping:** Bridged declarations are excluded from refined members, Kotlin `enum` / `value class` forwarding, and top-level bridging, and their raw Objective-C selectors (including `...AndReturnError:` / `...error:` variants) are hidden in API Notes. Full type refinement, default arguments, `@SwiftName`, ARC `do*` cleanup, and DocC docs apply.
 
 ### `@Observable` Classes -> `@MainActor @Observable` Swift Classes (`observables`)
-Classic MVVM ViewModels that expose several `StateFlow`s (`articles`, `isLoading`, `errorMessage`, ...) instead of one `ViewState` normally need a hand-written Swift `@Observable` wrapper each. Annotate the Kotlin class with `@Observable` (name configurable via `annotationName`; declare `annotation class Observable` in your shared module) and `KotlinObservables.swift` provides it:
+Classic MVVM ViewModels that expose several `StateFlow`s (`articles`, `isLoading`, `errorMessage`, ...) instead of one `ViewState` normally need a hand-written Swift `@Observable` wrapper each. Annotate the Kotlin class with `@Observable` (`com.fathy.kotlinswiftsupport.annotations.Observable`, emitted directly by the plugin) and `KotlinObservables.swift` provides it:
 
 ```kotlin
 @Observable
@@ -264,7 +265,7 @@ plugins:
     apiNotesPath: ../build/kotlin-swift-support/KotlinModules.apinotes
     sealedEnums:
       enabled: true
-      hideKotlinTypes: true
+      emitAnnotation: true
       exclude: []
     enums:
       enabled: true
@@ -313,7 +314,7 @@ plugins:
       exclude: []
     observables:
       enabled: true
-      annotationName: Observable     # simple or fully-qualified
+      emitAnnotation: true           # emits com.fathy.kotlinswiftsupport.annotations.Observable (set false on downstream modules in multi-module setups)
       exclude: []
     combine:
       enabled: false                 # opt-in: asPublisher() on Kotlin Flows

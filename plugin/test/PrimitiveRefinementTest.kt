@@ -57,7 +57,6 @@ class PrimitiveRefinementTest {
         val apiNotes = ApiNotesBuilder("KotlinModules")
         val generator = SealedEnumGenerator(
             objcPrefix = "IosApp",
-            hideKotlinTypes = true,
             bitSize = PlatformBitSize.BITS_64,
             refinePrimitives = true,
         )
@@ -137,7 +136,6 @@ class PrimitiveRefinementTest {
         val apiNotes = ApiNotesBuilder("KotlinModules")
         val generator = SealedEnumGenerator(
             objcPrefix = "IosApp",
-            hideKotlinTypes = true,
             bitSize = PlatformBitSize.BITS_32,
             refinePrimitives = true,
         )
@@ -155,18 +153,19 @@ class PrimitiveRefinementTest {
     fun `sealed enums convert bit-size integers and nullable primitives in both directions`() {
         val src = """
             package com.example.events
+            import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
 
+            @SwiftEnumRepresentable
             sealed interface FilterEvent {
                 data class PriceRange(val min: Double?, val max: Double?, val updatedAt: Long) : FilterEvent
                 data class ByID(val id: Int, val optionalID: Int?) : FilterEvent
             }
         """.trimIndent()
 
-        val parsed = sealedParser.parseFiles(listOf(src), includeEmpty = true)
+        val parsed = sealedParser.parseFiles(listOf(src))
 
         val swift64 = SealedEnumGenerator(
             objcPrefix = "IosApp",
-            hideKotlinTypes = true,
             bitSize = PlatformBitSize.BITS_64,
         ).generate(parsed.hierarchies, parsed.interfaceNames).single().content
 
@@ -179,7 +178,6 @@ class PrimitiveRefinementTest {
 
         val swift32 = SealedEnumGenerator(
             objcPrefix = "IosApp",
-            hideKotlinTypes = true,
             bitSize = PlatformBitSize.BITS_32,
         ).generate(parsed.hierarchies, parsed.interfaceNames).single().content
 

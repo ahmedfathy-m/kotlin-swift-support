@@ -1,46 +1,88 @@
 # kotlin-swift-support
 
-A Kotlin Toolchain (`jvm/amper-plugin`) plugin that bridges Kotlin Multiplatform Objective-C exports (`KotlinModules.framework`) into idiomatic, Swift 6–ready Swift APIs compiled directly into a read-only framework overlay.
+A source-level Kotlin Toolchain (`jvm/amper-plugin`) plugin that turns Kotlin Multiplatform's Objective-C export (`KotlinModules.framework`) into an idiomatic, Swift 6–ready Swift API.
 
-## Implemented Features
+It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only Swift overlay compiled directly into `KotlinModules.framework` — no editable generated Swift files in Xcode.
 
-- **Sealed classes & interfaces → Swift `enum`s (`sealedEnums`):** Direct-name Swift enums (hiding `__*` Kotlin types via Clang API Notes), destructured associated values, bidirectional `Sealed` protocol conformance, `Void` ↔ `KotlinUnit` bridging, uninhabited enums for empty sealed interfaces, and refined properties/methods.
-- **Kotlin `enum class` → Native Swift `enum` (`enums`):** `CaseIterable`, `Hashable`, `Sendable`, `KotlinBridgedEnum` enums with `lowerCamelCase` cases and forwarded properties/methods.
-- **Kotlin Flows → Swift `AsyncSequence` (`flows`):** Demand-driven `KotlinFlow`, `KotlinSharedFlow`, and `KotlinStateFlow` wrappers backed by `Channel.RENDEZVOUS`, plus `Task.collect`, SwiftUI `View.collect`, and `KotlinStateFlow.await(until:)`.
-- **Platform bit-size integers & primitive unboxing (`platformBitSize` + `primitives`):** Configurable 64-bit / 32-bit mapping (`Long` → `Int` on 64-bit) and elimination of `KotlinInt`/`KotlinLong`/`KotlinDouble` wrappers across Optionals, collections, sealed cases, and Flows.
-- **`@Identifiable` bridging (`identifiable`):** Compile-time validation across all Kotlin modules + Swift `Identifiable` conformances with explicit `public typealias ID`.
-- **Default arguments & idiomatic `copy(...)` (`defaultsAndCopy`):** `convenience init(...)` with Kotlin default values, `data class` `copy(...)` (with `T?? = .none` for nullable fields), and function default arguments.
-- **Date, Time, UUID & Binary bridging (`foundation`):** `Instant` → `Date`, `Duration` → `TimeInterval`, `Uuid` → `UUID`, `ByteArray` → `Data`, and `kotlinx.datetime` `LocalDate`/`LocalTime`/`LocalDateTime` → `DateComponents` & `TimeZone` → `TimeZone` via an on-demand Kotlin bridge.
-- **`@Immutable` → Swift `Sendable` (`immutable`):** Build-time deep-immutability verification across referenced models, enums, sealed hierarchies, and collections, emitting `@unchecked Sendable` conformances for Swift 6 strict concurrency.
-- **Clean naming & top-level bridging (`cleanNaming` + `@SwiftName`):** Module-level Swift functions/properties (hiding `*Kt` facades), Objective-C ARC `do*` prefix stripping, and compile-time-validated `@SwiftName("...")` with custom argument labels.
-- **Kotlin `value class` → Type-safe Swift `struct`s (`valueClasses`):** `RawRepresentable, Hashable, Sendable, CustomStringConvertible` wrapper structs with forwarded body properties/methods and full collection/nullable/generic bridging.
-- **KDoc → Swift DocC (`///`) preservation (`kdoc`):** Translates Kotlin KDoc comments and tags (`@param`, `@property`, `@return`, `@throws`, `@see`, `@deprecated`, `@since`, `[Symbol]` links) into Swift DocC comments compiled into `KotlinModules.swiftdoc`.
-- **Cancellable `suspend` functions (`suspendFunctions`):** Bridges Kotlin `suspend` functions to cancellable Swift `async throws` wrappers (`KotlinSuspendFunctions.swift` + on-demand `KotlinSwiftSuspendBridge.kt`) using `withTaskCancellationHandler`, immediately cancelling the underlying Kotlin coroutine when a Swift `Task` / `.task` is cancelled while applying full type refinement, defaults, `@SwiftName`, and DocC docs.
-- **`kotlin.Result<T>`, `Either<E, T>` & typed `throws` (`resultsAndThrows`):** `Result<T>` → Swift `Result<T, any Error>`, `Either<E, T>` → Swift 6 typed `throws(E)` with exhaustive `catch`, `@Throws(Single::class)` → typed `throws(Single)`, and `suspend` variants returning `Result<T, E>`, with `KotlinThrowable` and domain error enums conforming to Swift `Error`.
-- **`@Observable` classes → `@MainActor @Observable` Swift classes (`observables`):** Same-named Swift classes for annotated ViewModels/stores: every `StateFlow` becomes a SwiftUI-tracked property, `MutableStateFlow`s bind two-way (`$viewModel.query`), other members are forwarded, and `AutoCloseable.close()` runs on `deinit`.
-- **Combine `AnyPublisher` bridge (`combine`, opt-in):** `flow.asPublisher()` → demand-driven `AnyPublisher<Element, Never>` for UIKit / Combine / `ObservableObject` codebases, with Kotlin cancellation on `AnyCancellable` teardown. Disabled by default.
-- **`@SwiftStruct` data classes → Swift `struct`s (`swiftStructs`):** Same-named `Hashable`, `Sendable` (and opt-in `Codable` via `@SwiftStruct(codable = true)`, `Identifiable`) value-type mirrors for TCA state, `@SceneStorage`, WidgetKit, and App Intents, converted automatically at every bridged API.
+## Compiler Plugin vs. Source Plugin
 
-See [plugin/README.md](plugin/README.md) for full configuration reference and [ROADMAP.md](ROADMAP.md) for upcoming features.
+| | Compiler Plugin (e.g. SKIE, Swift Export) | Source Plugin (`kotlin-swift-support`) |
+| --- | --- | --- |
+| **Kotlin upgrades** | Tied to unstable `kotlinc` FIR/IR internals; breaks across releases. | Zero `kotlinc` coupling; works immediately on new Kotlin releases. |
+| **Build systems** | Deep compiler hooks per build tool. | Pure JVM generator; native Kotlin Toolchain support, easy to wrap in Gradle. |
+| **Visibility** | Full compiler symbols, inferred types, and external `.klib`s. | Scans `sourceModules` only; inferred public types and external types may need explicit annotations/hints. |
+| **ABI** | Can rewrite IR or bypass Obj-C (Swift Export). | Refines Obj-C export via Clang API Notes + a compiled Swift overlay. |
 
-## Repository Layout
+**Why we chose a source plugin:** instant Kotlin version upgrades, first-class Kotlin Toolchain support, fast iteration, and idiomatic Swift 6 / SwiftUI APIs today without maintaining fragile `kotlinc` internals.
 
-```
-plugin/     jvm/amper-plugin source, unit tests, and framework overlay script
-shared/     KMP showcase library exercising every plugin feature + JVM tests
-iosApp/     SwiftUI (Swift 6 strict concurrency) showcase app with interactive demos
-```
+## Installation
+
+1. **Register the plugin** in `project.yaml`:
+   ```yaml
+   modules:
+     - shared
+     - iosApp
+     - plugin
+   plugins:
+     - ./plugin
+   ```
+
+2. **Enable build-time validation** in shared KMP modules (`templates/kotlin.module-template.yaml`):
+   ```yaml
+   plugins:
+     kotlin-swift-support:
+       enabled: true
+       generateSwift: false
+   ```
+
+3. **Enable Swift generation** in `iosApp/module.yaml`:
+   ```yaml
+   plugins:
+     kotlin-swift-support:
+       enabled: true
+       generateSwift: true
+       platformBitSize: 64
+       sourceModules:
+         - ../shared
+         - .
+   ```
+
+4. **Add an Xcode Run Script phase** (`Apply Kotlin Swift Support`) right after `Build Kotlin`:
+   ```sh
+   "${SRCROOT}/../plugin/scripts/apply-to-framework.sh"
+   ```
+
+Then `import KotlinModules` in Swift. See [plugin/README.md](plugin/README.md) for full configuration reference.
+
+## Features
+
+- [Sealed classes & interfaces → Swift `enum`s](Docs/sealed-enums.md)
+- [Kotlin `enum class` → Native Swift `enum`](Docs/enums.md)
+- [Kotlin Flows → Swift `AsyncSequence`](Docs/flows.md)
+- [Platform bit-size integers & primitive unboxing](Docs/primitives.md)
+- [`@Identifiable` → SwiftUI `Identifiable`](Docs/identifiable.md)
+- [Default arguments & idiomatic `copy(...)`](Docs/defaults-and-copy.md)
+- [Date, Time, UUID & Binary bridging](Docs/foundation.md)
+- [`@Immutable` → Swift 6 `Sendable`](Docs/immutable-sendable.md)
+- [Clean naming, top-level bridging, `do*` cleanup & `@SwiftName`](Docs/clean-naming.md)
+- [Kotlin `value class` → Type-safe Swift `struct`s](Docs/value-classes.md)
+- [KDoc → Swift DocC (`///`) preservation](Docs/kdoc.md)
+- [Cancellable `suspend` functions → Swift `async throws`](Docs/suspend-functions.md)
+- [`kotlin.Result<T>`, `Either<E, T>` & Swift 6 typed `throws`](Docs/results-and-throws.md)
+- [`@Observable` classes → `@MainActor @Observable` Swift classes](Docs/observables.md)
+- [Combine `AnyPublisher` bridge *(opt-in)*](Docs/combine.md)
+- [`@SwiftStruct` data classes → Swift value-type `struct`s](Docs/swift-structs.md)
+
+## Roadmap
+
+- [Gradle Plugin Wrapper](Docs/roadmap/gradle-plugin-wrapper.md)
+- [Kotlin Interface Default Method Bridging *(on hold)*](Docs/roadmap/interface-default-methods.md)
 
 ## Build & Test
 
 ```sh
-# 1. Run plugin unit tests
 ./kotlin test -m plugin
-
-# 2. Run shared showcase library unit tests
 ./kotlin test -m shared -p jvm
-
-# 3. Build the iOS SwiftUI showcase app (compiles KotlinModules + read-only Swift overlay + Swift 6 app)
 xcodebuild -project iosApp/module.xcodeproj \
   -scheme Showcase \
   -destination 'generic/platform=iOS Simulator' \

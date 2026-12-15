@@ -1,5 +1,6 @@
 package com.fathy.showcase.flows
 
+import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
 import com.fathy.showcase.annotations.Immutable
 import com.fathy.showcase.sealed.LoadingState
 import kotlinx.coroutines.delay
@@ -23,6 +24,7 @@ data class CounterSnapshot(
 )
 
 /** One-shot event emitted by [CounterStream.events]. */
+@SwiftEnumRepresentable
 sealed interface CounterEvent {
     /** Emitted whenever the counter changes by [delta]. */
     data class Changed(val delta: Long, val newTotal: Long) : CounterEvent

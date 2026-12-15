@@ -110,6 +110,7 @@ internal class SuspendFunctionGenerator(
         }
 
         val bridgeIdCounts = mutableMapOf<String, Int>()
+        val hiddenBaseMethods = mutableSetOf<Pair<String, String>>()
         val bridgedByOwner = linkedMapOf<SuspendFunctionOwner, MutableList<BridgedSuspendEntry>>()
         val allBridgedEntries = mutableListOf<BridgedSuspendEntry>()
 
@@ -147,16 +148,21 @@ internal class SuspendFunctionGenerator(
             for (fn in owner.functions) {
                 // Always hide the raw Kotlin/Native Obj-C completionHandler method on visible types
                 // (including override subclasses so the unhidden Obj-C overload doesn't leak).
-                if (apiNotes != null && !isHiddenSealed && !isHiddenEnum && vcSpec == null && !hideWholeTopLevelFacade) {
+                // Top-level extension functions live on `*Kt` rather than as instance methods on the receiver.
+                if (apiNotes != null && !isHiddenSealed && !isHiddenEnum && vcSpec == null && !hideWholeTopLevelFacade && fn.extensionPackageName == null) {
                     val (selector, completionLabel) = KotlinObjCNaming.suspendObjcSelector(fn.name, fn.params.map { it.name })
                     val swiftParams = (fn.params.map { it.name } + completionLabel).joinToString("") { "$it:" }
-                    apiNotes.hideMethod(
-                        ownerObjcName = ownerObjc,
-                        isProtocol = owner.isInterface,
-                        selector = selector,
-                        swiftName = "__${fn.name}($swiftParams)",
-                        methodKind = if (owner.kind == SuspendOwnerKind.TOP_LEVEL) "Class" else "Instance",
-                    )
+                    val targetObjc = fn.declaringOwnerObjcSuffix?.let { "$objcPrefix$it" } ?: ownerObjc
+                    val targetIsProtocol = if (fn.declaringOwnerFqName != null) fn.declaringOwnerIsInterface else owner.isInterface
+                    if (fn.declaringOwnerFqName == null || hiddenBaseMethods.add(targetObjc to selector)) {
+                        apiNotes.hideMethod(
+                            ownerObjcName = targetObjc,
+                            isProtocol = targetIsProtocol,
+                            selector = selector,
+                            swiftName = "__${fn.name}($swiftParams)",
+                            methodKind = if (owner.kind == SuspendOwnerKind.TOP_LEVEL) "Class" else "Instance",
+                        )
+                    }
                 }
 
                 // Skip emitting a duplicate Swift extension for overrides already emitted on a scanned
@@ -516,7 +522,9 @@ internal class SuspendFunctionGenerator(
                     appendLine("public extension $protocolName {")
                     for ((index, entry) in entries.withIndex()) {
                         if (index > 0) appendLine()
-                        appendDocComment(kdoc.functionDoc(owner.fqName, entry.fn.name, entry.fn.params.size), indent = "    ")
+                        val fnDoc = listOfNotNull(owner.fqName, entry.fn.declaringOwnerFqName).distinct()
+                            .firstNotNullOfOrNull { kdoc.functionDoc(it, entry.fn.name, entry.fn.params.size) }
+                        appendDocComment(fnDoc, indent = "    ")
                         appendSwiftFunction(
                             entry = entry,
                             indent = "    ",
@@ -539,7 +547,9 @@ internal class SuspendFunctionGenerator(
                     appendLine("public extension $ownerSwiftName {")
                     for ((index, entry) in entries.withIndex()) {
                         if (index > 0) appendLine()
-                        appendDocComment(kdoc.functionDoc(owner.fqName, entry.fn.name, entry.fn.params.size), indent = "    ")
+                        val fnDoc = listOfNotNull(owner.fqName, entry.fn.declaringOwnerFqName).distinct()
+                            .firstNotNullOfOrNull { kdoc.functionDoc(it, entry.fn.name, entry.fn.params.size) }
+                        appendDocComment(fnDoc, indent = "    ")
                         appendSwiftFunction(
                             entry = entry,
                             indent = "    ",
@@ -1196,6 +1206,20 @@ internal class SuspendFunctionGenerator(
         appendLine("import kotlinx.coroutines.Job")
         appendLine("import kotlinx.coroutines.SupervisorJob")
         appendLine("import kotlinx.coroutines.launch")
+        val extensionImports = entries
+            .mapNotNull { entry ->
+                val extPkg = entry.fn.extensionPackageName
+                if (!extPkg.isNullOrEmpty() && extPkg != "com.fathy.kotlinswiftsupport.runtime") {
+                    "$extPkg.${entry.fn.name}"
+                } else {
+                    null
+                }
+            }
+            .distinct()
+            .sorted()
+        for (extImport in extensionImports) {
+            appendLine("import $extImport")
+        }
         appendLine()
         appendLine("/**")
         appendLine(" * Cancellation handle for a Kotlin `suspend` call bridged to Swift `async throws`.")
@@ -1349,6 +1373,14 @@ internal class SuspendFunctionGenerator(
         useKotlinxDatetimeInstant: Boolean,
     ): String {
         if (typeRef.isStarProjection) return "*"
+        if (typeRef.isTypedFunctionType) {
+            val params = typeRef.functionParamTypes.joinToString(", ") {
+                resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
+            }
+            val ret = resolveKotlinType(typeRef.functionReturnType!!, owner, scanResult, useKotlinxDatetimeInstant)
+            val fn = "($params) -> $ret"
+            return if (typeRef.isNullable) "($fn)?" else fn
+        }
         val name = typeRef.name
         val resolvedBase = when {
             name in KOTLIN_STDLIB_TYPES -> name

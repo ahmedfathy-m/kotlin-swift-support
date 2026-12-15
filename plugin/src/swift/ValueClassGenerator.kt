@@ -404,11 +404,32 @@ internal class ValueClassGenerator(
             val bridgePrefix = bridgeMethodPrefix(spec.bridgeId)
 
             if (index > 0) appendLine()
-            appendLine("    fun unbox${spec.bridgeId}(boxed: Any?): $rawKotlinType? =")
-            appendLine("        (boxed as? $fqType)?.${decl.propertyName}")
+            val rawTypeCheck = if (decl.underlyingType.typeArguments.isNotEmpty()) {
+                val base = rawKotlinType.substringBefore('<')
+                val stars = decl.underlyingType.typeArguments.joinToString(", ") { "*" }
+                "$base<$stars>"
+            } else {
+                rawKotlinType
+            }
+            val rawCastExpr = if (decl.underlyingType.typeArguments.isNotEmpty()) {
+                "@Suppress(\"UNCHECKED_CAST\") (boxed as $rawKotlinType)"
+            } else {
+                "boxed"
+            }
+            // Kotlin/Native unboxes reference-backed value classes in direct (non-generic) Obj-C positions
+            // while boxing them inside generic containers (List<V>, LoadingState<V>, Flow<V>), so unbox
+            // helpers accept both the boxed wrapper and the unboxed underlying value.
+            appendLine("    fun unbox${spec.bridgeId}(boxed: Any?): $rawKotlinType? = when (boxed) {")
+            appendLine("        is $fqType -> boxed.${decl.propertyName}")
+            appendLine("        is $rawTypeCheck -> $rawCastExpr")
+            appendLine("        else -> null")
+            appendLine("    }")
             appendLine()
-            appendLine("    fun unbox${spec.bridgeId}NonNull(boxed: Any): $rawKotlinType =")
-            appendLine("        (boxed as $fqType).${decl.propertyName}")
+            appendLine("    fun unbox${spec.bridgeId}NonNull(boxed: Any): $rawKotlinType = when (boxed) {")
+            appendLine("        is $fqType -> boxed.${decl.propertyName}")
+            appendLine("        is $rawTypeCheck -> $rawCastExpr")
+            appendLine("        else -> throw ClassCastException(\"Expected $fqType or $rawKotlinType, got \${boxed::class}\")")
+            appendLine("    }")
             appendLine()
             appendLine("    fun box${spec.bridgeId}(raw: $rawKotlinType): Any =")
             appendLine("        $fqType(raw)")
