@@ -58,7 +58,14 @@ class FlowGenerator(
         import kotlinx.coroutines.SupervisorJob
         import kotlinx.coroutines.channels.Channel
         import kotlinx.coroutines.flow.Flow
+        import kotlinx.coroutines.flow.StateFlow
         import kotlinx.coroutines.launch
+
+        /**
+         * Never instantiated. Kotlin/Native only exports types its public API mentions, and `KotlinFlows.swift` wraps
+         * `StateFlow` and its parent `SharedFlow` even when the app's own API exposes neither.
+         */
+        class KotlinSwiftFlowTypes(val stateFlow: StateFlow<Any?>)
 
         /**
          * Demand-driven bridge between a Kotlin [Flow] and Swift's `AsyncIteratorProtocol`.

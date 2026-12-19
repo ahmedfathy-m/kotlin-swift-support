@@ -95,6 +95,8 @@ class FlowGeneratorTest {
         assertTrue(swift.contains("var effect: KotlinFlow<PostsListViewEffect> {"))
 
         assertEquals("KotlinSwiftFlowBridge.kt", artifacts.kotlinBridgeFileName)
+        // Forces the export of protocols that KotlinFlows.swift always references.
+        assertTrue(artifacts.kotlinBridgeContent.contains("val stateFlow: StateFlow<Any?>"))
         assertTrue(artifacts.kotlinBridgeContent.contains("class KotlinSwiftFlowSubscription"))
     }
 
