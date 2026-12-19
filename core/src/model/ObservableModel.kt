@@ -57,7 +57,7 @@ data class ObservableFunction(
 )
 
 /**
- * A Kotlin class annotated with `@Observable` (configurable): generates a same-named
+ * A Kotlin class annotated with `@Observable` or inheriting from a configured base class: generates a same-named
  * `@MainActor @Observable` Swift class tracking its `StateFlow`s.
  */
 data class ObservableTypeDecl(
@@ -97,7 +97,7 @@ data class ObservableTypeDecl(
     val observableSuperclassTypeArguments: List<KotlinTypeRef> = emptyList(),
     /** `true` when [observableSuperclassFqName] (or an ancestor) already closes `AutoCloseable` in `deinit`. */
     val superclassIsAutoCloseable: Boolean = false,
-    /** `true` when this class was included as a superclass via `traceInheritance` (not directly annotated). */
+    /** `true` when this class was included as a superclass via `traceInheritance` (neither annotated nor matched by `baseClasses`). */
     val isTracedSuperclass: Boolean = false,
 ) {
     val relativeQualifiedName: String

@@ -24,6 +24,32 @@ class ArticleListViewModel(val pageSize: Int = 3) : AutoCloseable {
 }
 ```
 
+### Without annotations (`baseClasses`)
+
+List your ViewModel base classes to bridge all their subclasses without annotating each one. This adds to the annotation: annotated classes are bridged as well, and a class matching both is bridged once.
+
+```yaml
+observables:
+  baseClasses:
+    - androidx.lifecycle.ViewModel
+    - com.example.presentation.base.BaseViewModel
+```
+
+```kotlin
+abstract class BaseViewModel<State : Any>(initial: State) : ViewModel() { ... }  // skipped: abstract
+
+class HomeViewModel : BaseViewModel<HomeState>(HomeState())  // bridged
+class SettingsViewModel : ViewModel()                        // bridged
+
+@Observable
+class SessionStore { ... }                                   // bridged: annotated
+```
+
+- **Indirect subclasses count**, as long as the classes in between are scanned (`sourceModules`). If `BaseViewModel` comes from a library or an unscanned module, the plugin cannot see that it extends `ViewModel`, so list `BaseViewModel` too.
+- **Unsupported subclasses are skipped**, not reported: abstract, generic, sealed, and non-public classes, and objects. Annotating such a class with `@Observable` is still an error.
+- **Use `exclude`** to leave out individual subclasses.
+- **Names** are fully qualified, or simple to match any package. Interfaces work too.
+
 ## Generated Swift & SwiftUI Usage
 
 ### Observation framework (`type: swiftObservation`, default)
@@ -77,10 +103,10 @@ public final class ArticleListViewModel: ObservableObject, _KotlinBridgedObserva
 
 ## Class Hierarchy Mirroring (`traceInheritance: true`)
 
-By default (`traceInheritance: false`), each `@Observable` class is generated as a standalone `final` Swift class that flattens inherited members from scanned superclasses.
+By default (`traceInheritance: false`), each bridged class is generated as a standalone `final` Swift class that flattens inherited members from scanned superclasses.
 
 When `traceInheritance: true` is enabled:
-- Every scanned Kotlin superclass of an `@Observable` class (stopping before interfaces and third-party library classes such as `androidx.lifecycle.ViewModel`) is also generated as an observable Swift base class.
+- Every scanned Kotlin superclass of a bridged class (stopping before interfaces and third-party library classes such as `androidx.lifecycle.ViewModel`) is also generated as an observable Swift base class.
 - Generated Swift subclasses inherit directly from that base class (`public final class PostsViewModel: BaseViewModel<PostsState, PostsEvent, PostsEffect>`) without duplicating inherited `StateFlow`s, methods, or `deinit` cleanup.
 - Swift extensions can target the shared base class (`extension BaseViewModel { ... }`).
 
@@ -107,6 +133,7 @@ plugins:
       emitAnnotation: true
       type: swiftObservation   # swiftObservation (default) | combine
       traceInheritance: false
+      baseClasses: []          # e.g. [androidx.lifecycle.ViewModel]
       exclude: []
 ```
 
@@ -116,7 +143,8 @@ plugins:
 | `emitAnnotation` | `true` | Emit `com.fathy.kotlinswiftsupport.annotations.Observable` into this module's generated Kotlin sources. Set `false` on downstream modules in multi-module projects. |
 | `type` | `"swiftObservation"` | Observation backend: `"swiftObservation"` (`@Observable`, iOS 17+) or `"combine"` (`ObservableObject` + `@Published`, iOS 13+). |
 | `traceInheritance` | `false` | Mirror scanned Kotlin superclasses (stopping before external library types) as Swift superclasses instead of flattening inherited members. |
-| `exclude` | `[]` | Simple, relative qualified, or fully-qualified names of annotated types to skip. |
+| `baseClasses` | `[]` | Simple or fully-qualified names of classes whose subclasses are bridged without `@Observable`, in addition to annotated classes. |
+| `exclude` | `[]` | Simple, relative qualified, or fully-qualified names of types to skip. |
 
 ---
 

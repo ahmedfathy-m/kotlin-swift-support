@@ -322,7 +322,8 @@ interface ResultsAndThrowsSettings {
 interface ObservablesSettings {
     /**
      * Generates a `@MainActor @Observable` Swift class for every Kotlin class annotated with
-     * `com.fathy.kotlinswiftsupport.annotations.Observable` (typically a ViewModel): each public
+     * `com.fathy.kotlinswiftsupport.annotations.Observable` (typically a ViewModel) or inheriting from one of
+     * [baseClasses]: each public
      * `StateFlow` becomes a tracked property (public `MutableStateFlow`s become two-way), other
      * public members are forwarded, and `AutoCloseable.close()` runs on `deinit`. The Swift class
      * keeps the Kotlin class's name; the Kotlin class itself is exposed as `__Name` (via
@@ -354,7 +355,17 @@ interface ObservablesSettings {
      */
     val traceInheritance: Boolean get() = false
 
-    /** Simple names, relative qualified names, or fully-qualified names of annotated types to skip. */
+    /**
+     * Simple or fully-qualified names of base classes (or interfaces) whose subclasses are bridged without
+     * needing the `@Observable` annotation, e.g. `androidx.lifecycle.ViewModel`. Adds to the annotated classes.
+     *
+     * Inheritance is followed through scanned sources only: also list base classes from libraries or unscanned
+     * modules that sit in between. Subclasses that cannot be bridged (abstract, generic, sealed, non-public, ...)
+     * are skipped instead of failing the build.
+     */
+    val baseClasses: List<String> get() = emptyList()
+
+    /** Simple names, relative qualified names, or fully-qualified names of types to skip. */
     val exclude: List<String> get() = emptyList()
 }
 

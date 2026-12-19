@@ -11,7 +11,8 @@ import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
 import com.fathy.kotlinswiftsupport.swift.ObservableGenerator
 
 /**
- * Finds and validates Kotlin classes annotated with `com.fathy.kotlinswiftsupport.annotations.Observable`
+ * Finds Kotlin classes annotated with `com.fathy.kotlinswiftsupport.annotations.Observable` (validated) or
+ * inheriting from a configured base class (skipped when unsupported, as nobody asked for that class by name)
  * and collects the public members their generated `@MainActor @Observable` Swift class forwards.
  *
  * Flow members (tracked `StateFlow`s, passed-through `SharedFlow` / `Flow`) come from
@@ -23,6 +24,7 @@ internal class ObservableParser {
         sources: List<ScannedSource>,
         exclude: Set<String> = emptySet(),
         traceInheritance: Boolean = false,
+        baseClasses: Set<String> = emptySet(),
     ): ObservableScanResult {
         val allDecls = sources.flatMap { source ->
             KotlinDeclarationScanner(KotlinLexer(source.content).tokenize(), source.path).parseFile()
@@ -31,11 +33,14 @@ internal class ObservableParser {
         val bySimpleName = allDecls.groupBy { it.simpleName }
 
         val directValidDecls = mutableListOf<ScannedTypeDecl>()
+        val annotatedFqNames = mutableSetOf<String>()
         val errors = mutableListOf<ObservableValidationError>()
 
         for (decl in allDecls) {
-            if (!decl.hasAnnotation(ObservableGenerator.ANNOTATION_FQN)) continue
+            val isAnnotated = decl.hasAnnotation(ObservableGenerator.ANNOTATION_FQN)
+            if (!isAnnotated && !inheritsFromAny(baseClasses, decl, byFqName, bySimpleName)) continue
             if (decl.simpleName in exclude || decl.relativeQualifiedName in exclude || decl.fqName in exclude) continue
+            if (isAnnotated) annotatedFqNames += decl.fqName
 
             val reason = when {
                 decl.isAnnotation -> "annotation classes are not supported"
@@ -51,7 +56,7 @@ internal class ObservableParser {
                 else -> null
             }
             if (reason != null) {
-                errors += ObservableValidationError(decl.sourcePath, decl.line, decl.relativeQualifiedName, reason)
+                if (isAnnotated) errors += ObservableValidationError(decl.sourcePath, decl.line, decl.relativeQualifiedName, reason)
                 continue
             }
             directValidDecls += decl
@@ -93,6 +98,8 @@ internal class ObservableParser {
                         else -> null
                     }
                     if (superReason != null) {
+                        // Like an excluded superclass: its members are flattened into the subclass instead.
+                        if (decl.fqName !in annotatedFqNames) break
                         errors += ObservableValidationError(decl.sourcePath, decl.line, decl.relativeQualifiedName, superReason)
                         invalidTracedRoots += decl.fqName
                         chainValid = false
@@ -318,6 +325,39 @@ internal class ObservableParser {
         val sortedTypes = types.sortedWith(compareBy<ObservableTypeDecl> { inheritanceDepth(it.fqName) }.thenBy { it.fqName })
         return ObservableScanResult(types = sortedTypes, errors = errors)
     }
+
+    /** Whether [decl] inherits, directly or through scanned types, from a type named in [baseClasses]. */
+    private fun inheritsFromAny(
+        baseClasses: Set<String>,
+        decl: ScannedTypeDecl,
+        byFqName: Map<String, ScannedTypeDecl>,
+        bySimpleName: Map<String, List<ScannedTypeDecl>>,
+        visiting: MutableSet<String> = mutableSetOf(),
+    ): Boolean {
+        if (baseClasses.isEmpty() || !visiting.add(decl.fqName)) return false
+
+        fun isBaseClass(fqName: String) = fqName in baseClasses || fqName.substringAfterLast('.') in baseClasses
+
+        return decl.supertypes.any { ref ->
+            val firstSegment = ref.name.substringBefore('.')
+            val imported = decl.imports[firstSegment]?.let { it + ref.name.removePrefix(firstSegment) }
+            val scanned = if (imported != null) {
+                // An import is unambiguous: never fall back to a scanned type that merely shares the simple name.
+                byFqName[imported]
+            } else {
+                resolveScannedType(decl, ref.name, byFqName, bySimpleName)?.takeIf { it.isVisibleWithoutImport(decl, ref.name) }
+            }
+            when {
+                scanned != null -> isBaseClass(scanned.fqName) || inheritsFromAny(baseClasses, scanned, byFqName, bySimpleName, visiting)
+                imported != null -> isBaseClass(imported)
+                else -> isBaseClass(ref.name) ||
+                    (listOf(decl.packageName) + decl.wildcardImports).any { isBaseClass("$it.${ref.name}") }
+            }
+        }
+    }
+
+    private fun ScannedTypeDecl.isVisibleWithoutImport(from: ScannedTypeDecl, writtenName: String): Boolean =
+        fqName == writtenName || packageName == from.packageName || packageName in from.wildcardImports
 
     private fun findScannedSuperclass(
         decl: ScannedTypeDecl,

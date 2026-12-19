@@ -344,6 +344,9 @@ abstract class ObservablesOptions {
     abstract val traceInheritance: Property<Boolean>
 
     @get:Input
+    abstract val baseClasses: ListProperty<String>
+
+    @get:Input
     abstract val exclude: ListProperty<String>
 
     init {
@@ -352,6 +355,7 @@ abstract class ObservablesOptions {
         emitAnnotation.convention(defaults.emitAnnotation)
         type.convention(defaults.type)
         traceInheritance.convention(defaults.traceInheritance)
+        baseClasses.convention(defaults.baseClasses)
         exclude.convention(defaults.exclude)
     }
 
@@ -360,6 +364,7 @@ abstract class ObservablesOptions {
         override val emitAnnotation: Boolean = this@ObservablesOptions.emitAnnotation.get()
         override val type: String = this@ObservablesOptions.type.get()
         override val traceInheritance: Boolean = this@ObservablesOptions.traceInheritance.get()
+        override val baseClasses: List<String> = this@ObservablesOptions.baseClasses.get()
         override val exclude: List<String> = this@ObservablesOptions.exclude.get()
     }
 }

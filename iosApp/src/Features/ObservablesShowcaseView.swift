@@ -7,6 +7,8 @@ import SwiftUI
 /// `MutableStateFlow`s bind two-way with `$viewModel.query`, and `close()` runs when the view goes away.
 struct ObservablesShowcaseView: View {
     @State private var viewModel = ArticleListViewModel(pageSize: 3)
+    /// Not annotated in Kotlin: bridged through `observables.baseClasses`.
+    @State private var counter = CounterViewModel()
     @State private var eventLog: [String] = []
 
     var body: some View {
@@ -23,6 +25,11 @@ struct ObservablesShowcaseView: View {
                     viewModel.refresh()
                 }
                 .disabled(viewModel.isLoading)
+            }
+
+            Section("baseClasses (no annotation)") {
+                LabeledContent("count", value: "\(counter.count)")
+                Button(counter.state) { counter.increment() }
             }
 
             Section("Two-way MutableStateFlows") {

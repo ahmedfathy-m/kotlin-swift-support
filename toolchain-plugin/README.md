@@ -159,6 +159,7 @@ public final class ArticleListViewModel {
 TextField("Search", text: $viewModel.query)
 ```
 
+- **Annotation-free:** `baseClasses` also bridges every subclass of the listed classes (e.g. `androidx.lifecycle.ViewModel`), alongside annotated classes. See [Docs/observables.md](../Docs/observables.md#without-annotations-baseclasses).
 - **Same name, always:** The Swift class takes the Kotlin class's name (or its `@SwiftName`); the Kotlin class is hidden as `__Name` via API Notes and stays reachable through `kotlinObject` for passing back into Kotlin APIs.
 - **Tracked state:** Every public `StateFlow` (declared or inherited from a scanned base class) becomes a `public private(set) var`, seeded synchronously from `StateFlow.value` (no initial-render flash) and updated by `@MainActor` collector tasks that hold the object weakly. Public `MutableStateFlow`s become two-way `public var`s whose setter calls Kotlin `setValue(_:)` (echoes of equal values are skipped).
 - **Forwarding:** `SharedFlow` / `Flow` properties and Flow-returning functions pass through untracked (collect them with `.collect(viewModel.events)`). Plain properties (get/set), functions, `suspend` functions (cancellable `async throws`), and `Result` / `Either` / `@Throws` functions forward to the refined API of the other features, with defaults, ARC `do*` cleanup, `@SwiftName`, and DocC.
@@ -324,6 +325,7 @@ plugins:
     observables:
       enabled: true
       emitAnnotation: true           # emits com.fathy.kotlinswiftsupport.annotations.Observable (set false on downstream modules in multi-module setups)
+      baseClasses: []                # also bridge unannotated subclasses, e.g. [androidx.lifecycle.ViewModel]
       exclude: []
     combine:
       enabled: false                 # opt-in: asPublisher() on Kotlin Flows

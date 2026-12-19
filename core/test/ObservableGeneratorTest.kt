@@ -10,6 +10,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -581,6 +582,85 @@ class ObservableGeneratorTest {
     }
 
     @Test
+    fun `baseClasses bridges unannotated subclasses alongside annotated classes`() {
+        withFixture(BASE_CLASS_FIXTURE) { root, kotlinGenDir ->
+            fun generatedClasses(vararg baseClasses: String, exclude: List<String> = emptyList()): Set<String> {
+                SwiftSupportPipeline(testSettings(baseClasses = baseClasses.toList(), exclude = exclude))
+                    .run(root, kotlinGeneratedDir = kotlinGenDir)
+                val swift = root.resolve("generated/KotlinObservables.swift").readText()
+                return Regex("public (?:final )?class (\\w+)").findAll(swift).map { it.groupValues[1] }.toSet()
+            }
+
+            assertEquals(setOf("AnnotatedStore"), generatedClasses())
+            // Through an import, an import alias, and scanned abstract / open classes; unsupported shapes are skipped.
+            assertEquals(
+                setOf("AnnotatedStore", "Imported", "Aliased", "Home", "OpenScreen", "Details"),
+                generatedClasses("androidx.lifecycle.ViewModel"),
+            )
+            assertEquals(
+                setOf("AnnotatedStore", "Home", "OpenScreen", "Details"),
+                generatedClasses("com.example.app.BaseViewModel"),
+            )
+            assertEquals(setOf("AnnotatedStore", "OtherLibrary"), generatedClasses("com.other.ViewModel"))
+            // A simple name matches every package.
+            assertEquals(
+                setOf("AnnotatedStore", "Imported", "Aliased", "Home", "OpenScreen", "Details", "OtherLibrary"),
+                generatedClasses("ViewModel"),
+            )
+            assertEquals(
+                setOf("AnnotatedStore", "Home"),
+                generatedClasses("BaseViewModel", exclude = listOf("OpenScreen", "com.example.app.Details")),
+            )
+        }
+    }
+
+    @Test
+    fun `baseClasses subclasses are hidden, tracked, and converted like annotated classes`() {
+        withFixture(BASE_CLASS_FIXTURE) { root, kotlinGenDir ->
+            SwiftSupportPipeline(testSettings(baseClasses = listOf("androidx.lifecycle.ViewModel")))
+                .run(root, kotlinGeneratedDir = kotlinGenDir)
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            val home = swift.substringAfter("// MARK: - Home").substringBefore("// MARK: -")
+            assertContains(home, "public private(set) var state: String")
+            assertContains(home, "public private(set) var badge: Int32")
+            assertContains(root.resolve("KotlinModules.apinotes").readText(), "SwiftName: __Home")
+            assertContains(
+                root.resolve("generated/KotlinMemberRefinements.swift").readText(),
+                "func home() -> Home {\n        Home._fromKotlin(__home())\n    }",
+            )
+        }
+    }
+
+    @Test
+    fun `baseClasses combines with traceInheritance and flattens superclasses that cannot be traced`() {
+        withFixture(BASE_CLASS_FIXTURE) { root, kotlinGenDir ->
+            SwiftSupportPipeline(testSettings(baseClasses = listOf("ViewModel"), traceInheritance = true))
+                .run(root, kotlinGeneratedDir = kotlinGenDir)
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            assertContains(swift, "public final class Home: BaseViewModel<String>")
+            assertContains(swift, "public final class Details: OpenScreen")
+        }
+        val sealedBase = """
+            package com.example.app
+            import androidx.lifecycle.ViewModel
+            import kotlinx.coroutines.flow.MutableStateFlow
+            import kotlinx.coroutines.flow.StateFlow
+
+            sealed class Flavor : ViewModel() {
+                val taste: StateFlow<String> = MutableStateFlow("")
+            }
+            class Vanilla : Flavor()
+        """.trimIndent()
+        withFixture(sealedBase) { root, kotlinGenDir ->
+            SwiftSupportPipeline(testSettings(baseClasses = listOf("ViewModel"), traceInheritance = true))
+                .run(root, kotlinGeneratedDir = kotlinGenDir)
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            assertContains(swift, "public final class Vanilla: _KotlinBridgedObservable {")
+            assertContains(swift, "public private(set) var taste: String")
+        }
+    }
+
+    @Test
     fun `rejects invalid observables type setting`() {
         withFixture(FIXTURE) { root, kotlinGenDir ->
             val ex = assertFailsWith<IllegalStateException> {
@@ -602,6 +682,43 @@ class ObservableGeneratorTest {
     }
 
     private companion object {
+        val BASE_CLASS_FIXTURE = """
+            package com.example.app
+
+            import androidx.lifecycle.ViewModel
+            import androidx.lifecycle.ViewModel as AndroidViewModel
+            import com.fathy.kotlinswiftsupport.annotations.Observable
+            import kotlinx.coroutines.flow.MutableStateFlow
+            import kotlinx.coroutines.flow.StateFlow
+
+            @Observable
+            class AnnotatedStore {
+                val count: StateFlow<Int> = MutableStateFlow(0)
+            }
+
+            class Imported : ViewModel()
+            class Aliased : AndroidViewModel()
+            class OtherLibrary : com.other.ViewModel()
+            class Unrelated
+
+            abstract class BaseViewModel<State : Any>(initial: State) : ViewModel() {
+                val state: StateFlow<State> = MutableStateFlow(initial)
+            }
+            class Home : BaseViewModel<String>("") {
+                val badge: StateFlow<Int> = MutableStateFlow(0)
+            }
+            open class OpenScreen : BaseViewModel<String>("")
+            class Details : OpenScreen()
+
+            internal class Hidden : ViewModel()
+            class Generic<T> : ViewModel()
+            object Singleton : ViewModel()
+
+            object Screens {
+                fun home(): Home = Home()
+            }
+        """.trimIndent()
+
         val FIXTURE = """
             package com.example.feed
 
@@ -648,6 +765,8 @@ class ObservableGeneratorTest {
         type: String = "swiftObservation",
         traceInheritance: Boolean = false,
         generateSwift: Boolean = true,
+        baseClasses: List<String> = emptyList(),
+        exclude: List<String> = emptyList(),
     ): Settings = object : Settings {
         override val sourceModules: List<String> = listOf(".")
         override val outputDir: String = "generated"
@@ -674,6 +793,8 @@ class ObservableGeneratorTest {
             override val emitAnnotation: Boolean = emitAnnotation
             override val type: String = type
             override val traceInheritance: Boolean = traceInheritance
+            override val baseClasses: List<String> = baseClasses
+            override val exclude: List<String> = exclude
         }
         override val combine: CombineSettings = object : CombineSettings {}
         override val swiftStructs: SwiftStructsSettings = object : SwiftStructsSettings {}

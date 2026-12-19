@@ -17,6 +17,8 @@ plugins:
       emitAnnotation: false
     observables:
       emitAnnotation: false
+      baseClasses:    # bridged without @Observable, in addition to annotated classes
+        - com.fathy.showcase.observables.ScreenViewModel
     combine:
       enabled: true   # opt-in: Kotlin Flow → Combine AnyPublisher
     sourceModules:

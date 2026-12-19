@@ -285,9 +285,9 @@ class SwiftSupportPipeline(
             emptyMap()
         }
 
-        // `@Observable` classes: validated in both modes. The generated Swift class takes the Kotlin
-        // class's name, so the Kotlin class is renamed `__Name` everywhere (API Notes + every generator)
-        // and bridged through `_fromKotlin` / `kotlinValue` like a `@SwiftStruct`.
+        // `@Observable` classes and subclasses of `baseClasses`: validated in both modes. The generated Swift
+        // class takes the Kotlin class's name, so the Kotlin class is renamed `__Name` everywhere (API Notes +
+        // every generator) and bridged through `_fromKotlin` / `kotlinValue` like a `@SwiftStruct`.
         val observableType = if (settings.observables.enabled) {
             ObservableType.parse(settings.observables.type)
         } else {
@@ -298,6 +298,7 @@ class SwiftSupportPipeline(
                 sources = scannedSources,
                 exclude = settings.observables.exclude.toSet(),
                 traceInheritance = settings.observables.traceInheritance,
+                baseClasses = settings.observables.baseClasses.toSet(),
             ).also { result ->
                 if (result.errors.isNotEmpty()) throw ObservableValidationException(result.errors)
             }
@@ -306,8 +307,8 @@ class SwiftSupportPipeline(
         }
         if (settings.generateSwift && observableScan.types.isNotEmpty() && !settings.flows.enabled) {
             throw IllegalStateException(
-                "kotlin-swift-support: observables requires flows.enabled (found @${ObservableGenerator.ANNOTATION_NAME} " +
-                    "on ${observableScan.types.joinToString { it.relativeQualifiedName }})",
+                "kotlin-swift-support: observables requires flows.enabled (found observable classes " +
+                    "${observableScan.types.joinToString { it.relativeQualifiedName }})",
             )
         }
         if (settings.generateSwift && settings.combine.enabled && !settings.flows.enabled) {

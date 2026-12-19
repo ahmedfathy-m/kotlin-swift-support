@@ -15,7 +15,7 @@ kotlinSwiftSupport {
     sourceModules = listOf("../models")  // other projects to bridge, see below
 
     sealedEnums { exclude.add("InternalState") }
-    observables { type = "combine" }
+    observables { baseClasses.add("androidx.lifecycle.ViewModel") }
     combine { enabled = true }
     resultsAndThrows {
         eitherTypes = listOf("arrow.core.Either")

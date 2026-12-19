@@ -130,6 +130,7 @@ private fun ObservablesSettings.toCore(): CoreObservablesSettings = object : Cor
     override val emitAnnotation: Boolean = this@toCore.emitAnnotation
     override val type: String = this@toCore.type
     override val traceInheritance: Boolean = this@toCore.traceInheritance
+    override val baseClasses: List<String> = this@toCore.baseClasses
     override val exclude: List<String> = this@toCore.exclude
 }
 
