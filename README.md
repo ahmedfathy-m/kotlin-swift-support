@@ -17,17 +17,29 @@ It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only S
 
 ## Installation
 
-1. **Register the plugin** in `project.yaml`:
+1. **Add the plugin as a git submodule** from the root of your Kotlin Toolchain project:
+   ```sh
+   git submodule add https://github.com/ahmedfathy-m/kotlin-swift-support.git plugins/kotlin-swift-support
+   git commit -m "Add kotlin-swift-support plugin"
+   ```
+   The submodule pins the plugin to a specific commit, so every teammate and CI machine builds against the same version. Anyone who clones your project needs the submodule too:
+   ```sh
+   git clone --recurse-submodules <your-project-url>
+   # or, in an existing clone:
+   git submodule update --init
+   ```
+
+2. **Register the plugin** in `project.yaml`. The plugin module lives in the submodule's `plugin/` folder:
    ```yaml
    modules:
      - shared
      - iosApp
-     - plugin
+     - plugins/kotlin-swift-support/plugin
    plugins:
-     - ./plugin
+     - ./plugins/kotlin-swift-support/plugin
    ```
 
-2. **Enable build-time validation** in shared KMP modules (`templates/kotlin.module-template.yaml`):
+3. **Enable build-time validation** in shared KMP modules (`templates/kotlin.module-template.yaml`):
    ```yaml
    plugins:
      kotlin-swift-support:
@@ -35,7 +47,7 @@ It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only S
        generateSwift: false
    ```
 
-3. **Enable Swift generation** in `iosApp/module.yaml`:
+4. **Enable Swift generation** in `iosApp/module.yaml`:
    ```yaml
    plugins:
      kotlin-swift-support:
@@ -47,12 +59,24 @@ It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only S
          - .
    ```
 
-4. **Add an Xcode Run Script phase** (`Apply Kotlin Swift Support`) right after `Build Kotlin`:
+5. **Add an Xcode Run Script phase** (`Apply Kotlin Swift Support`) right after `Build Kotlin`:
    ```sh
-   "${SRCROOT}/../plugin/scripts/apply-to-framework.sh"
+   "${SRCROOT}/../plugins/kotlin-swift-support/plugin/scripts/apply-to-framework.sh"
    ```
 
 Then `import KotlinModules` in Swift. See [plugin/README.md](plugin/README.md) for full configuration reference.
+
+### Updating the plugin
+
+Move the submodule to the latest commit (or check out a specific tag or commit inside it), then commit the new pointer:
+
+```sh
+git submodule update --remote plugins/kotlin-swift-support
+git add plugins/kotlin-swift-support
+git commit -m "Update kotlin-swift-support"
+```
+
+> In this repository the plugin sits at `./plugin` and the Showcase app uses it from there; the `plugins/kotlin-swift-support/...` paths above are for projects that consume the plugin.
 
 ## Features
 

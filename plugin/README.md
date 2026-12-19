@@ -239,14 +239,20 @@ stream.events.asPublisher()
 
 ## Configuration
 
-Register in `project.yaml`:
+Add the repository as a git submodule (see the [root README](../README.md#installation) for cloning and updating):
+
+```sh
+git submodule add https://github.com/ahmedfathy-m/kotlin-swift-support.git plugins/kotlin-swift-support
+```
+
+Register the submodule's `plugin/` folder in `project.yaml`:
 
 ```yaml
 modules:
-  - plugins/kotlin-swift-support
+  - plugins/kotlin-swift-support/plugin
 
 plugins:
-  - ./plugins/kotlin-swift-support
+  - ./plugins/kotlin-swift-support/plugin
 ```
 
 Enable in `iosApp/module.yaml`:
@@ -325,7 +331,7 @@ plugins:
 ```
 
 ## Framework Injection (Read-Only Swift Overlay)
-Generated Swift sources live under `build/kotlin-swift-support/swift` (outside `iosApp/src/`, so they never appear as editable files in Xcode). During Xcode builds, the `Apply Kotlin Swift Support` phase invokes `plugins/kotlin-swift-support/scripts/apply-to-framework.sh`, which:
+Generated Swift sources live under `build/kotlin-swift-support/swift` (outside `iosApp/src/`, so they never appear as editable files in Xcode). During Xcode builds, the `Apply Kotlin Swift Support` phase invokes `plugins/kotlin-swift-support/plugin/scripts/apply-to-framework.sh`, which:
 1. Installs `KotlinModules.apinotes` into `KotlinModules.framework/Headers/`.
 2. Compiles the generated Swift files into `KotlinModules.framework/Modules/KotlinModules.swiftmodule/` (`-module-name KotlinModules -import-underlying-module`) with SHA-256 caching.
 3. Injects `KotlinSwiftSupport.o` into the static archive `KotlinModules.framework/KotlinModules`.
