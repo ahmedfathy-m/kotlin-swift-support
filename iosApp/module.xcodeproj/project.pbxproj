@@ -157,7 +157,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${SRCROOT}/../plugin/scripts/apply-to-framework.sh\"\n";
+			shellScript = "\"${SRCROOT}/../core/scripts/apply-to-framework.sh\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

@@ -1,7 +1,8 @@
 modules:
+  - core
   - iosApp
-  - plugin
   - shared
+  - toolchain-plugin
 
 plugins:
-  - ./plugin
+  - ./toolchain-plugin

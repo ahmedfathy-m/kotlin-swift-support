@@ -1,0 +1,8 @@
+product: jvm/lib
+
+settings:
+  jvm:
+    jdk:
+      version: 21
+  kotlin:
+    version: 2.5.0

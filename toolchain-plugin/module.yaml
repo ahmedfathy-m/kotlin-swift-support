@@ -2,7 +2,10 @@ product: jvm/amper-plugin
 
 pluginInfo:
   id: kotlin-swift-support
-  settingsClass: com.fathy.kotlinswiftsupport.Settings
+  settingsClass: com.fathy.kotlinswiftsupport.toolchain.Settings
+
+dependencies:
+  - ../core
 
 settings:
   jvm:

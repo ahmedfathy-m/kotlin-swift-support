@@ -1,6 +1,8 @@
 # kotlin-swift-support
 
-Local Kotlin Toolchain plugin (`jvm/amper-plugin`) that generates Swift interop helpers for Kotlin Multiplatform modules exported via Objective-C (`KotlinModules`).
+Kotlin Toolchain plugin (`jvm/amper-plugin`) that generates Swift interop helpers for Kotlin Multiplatform modules exported via Objective-C (`KotlinModules`).
+
+Using Gradle? See [gradle-plugin/README.md](../gradle-plugin/README.md) for setup; the operations below apply to both.
 
 ## Operations
 
@@ -245,14 +247,15 @@ Add the repository as a git submodule (see the [root README](../README.md#instal
 git submodule add https://github.com/ahmedfathy-m/kotlin-swift-support.git plugins/kotlin-swift-support
 ```
 
-Register the submodule's `plugin/` folder in `project.yaml`:
+Register the submodule's `core/` and `toolchain-plugin/` folders in `project.yaml`:
 
 ```yaml
 modules:
-  - plugins/kotlin-swift-support/plugin
+  - plugins/kotlin-swift-support/core
+  - plugins/kotlin-swift-support/toolchain-plugin
 
 plugins:
-  - ./plugins/kotlin-swift-support/plugin
+  - ./plugins/kotlin-swift-support/toolchain-plugin
 ```
 
 Enable in `iosApp/module.yaml`:
@@ -331,7 +334,7 @@ plugins:
 ```
 
 ## Framework Injection (Read-Only Swift Overlay)
-Generated Swift sources live under `build/kotlin-swift-support/swift` (outside `iosApp/src/`, so they never appear as editable files in Xcode). During Xcode builds, the `Apply Kotlin Swift Support` phase invokes `plugins/kotlin-swift-support/plugin/scripts/apply-to-framework.sh`, which:
+Generated Swift sources live under `build/kotlin-swift-support/swift` (outside `iosApp/src/`, so they never appear as editable files in Xcode). During Xcode builds, the `Apply Kotlin Swift Support` phase invokes `plugins/kotlin-swift-support/core/scripts/apply-to-framework.sh`, which:
 1. Installs `KotlinModules.apinotes` into `KotlinModules.framework/Headers/`.
 2. Compiles the generated Swift files into `KotlinModules.framework/Modules/KotlinModules.swiftmodule/` (`-module-name KotlinModules -import-underlying-module`) with SHA-256 caching.
 3. Injects `KotlinSwiftSupport.o` into the static archive `KotlinModules.framework/KotlinModules`.
@@ -344,7 +347,8 @@ Generation runs automatically during `./kotlin build` and Xcode's `Build Kotlin`
 
 ```sh
 ./kotlin do generateSwiftSupport
-./kotlin test -m kotlin-swift-support
+./kotlin test -m core
+./kotlin test -m toolchain-plugin
 ```
 
 ## Property names that collide with `NSObject`

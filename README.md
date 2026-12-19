@@ -1,6 +1,6 @@
 # kotlin-swift-support
 
-A source-level Kotlin Toolchain (`jvm/amper-plugin`) plugin that turns Kotlin Multiplatform's Objective-C export (`KotlinModules.framework`) into an idiomatic, Swift 6–ready Swift API.
+A source-level plugin for Gradle and the Kotlin Toolchain that turns Kotlin Multiplatform's Objective-C export (`KotlinModules.framework`) into an idiomatic, Swift 6–ready Swift API.
 
 It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only Swift overlay compiled directly into `KotlinModules.framework` — no editable generated Swift files in Xcode.
 
@@ -9,37 +9,81 @@ It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only S
 | | Compiler Plugin (e.g. SKIE, Swift Export) | Source Plugin (`kotlin-swift-support`) |
 | --- | --- | --- |
 | **Kotlin upgrades** | Tied to unstable `kotlinc` FIR/IR internals; breaks across releases. | Zero `kotlinc` coupling; works immediately on new Kotlin releases. |
-| **Build systems** | Deep compiler hooks per build tool. | Pure JVM generator; native Kotlin Toolchain support, easy to wrap in Gradle. |
+| **Build systems** | Deep compiler hooks per build tool. | Pure JVM generator with thin Gradle and Kotlin Toolchain adapters. |
 | **Visibility** | Full compiler symbols, inferred types, and external `.klib`s. | Scans `sourceModules` only; inferred public types and external types may need explicit annotations/hints. |
 | **ABI** | Can rewrite IR or bypass Obj-C (Swift Export). | Refines Obj-C export via Clang API Notes + a compiled Swift overlay. |
 
-**Why we chose a source plugin:** instant Kotlin version upgrades, first-class Kotlin Toolchain support, fast iteration, and idiomatic Swift 6 / SwiftUI APIs today without maintaining fragile `kotlinc` internals.
+**Why we chose a source plugin:** instant Kotlin version upgrades, first-class Gradle and Kotlin Toolchain support, fast iteration, and idiomatic Swift 6 / SwiftUI APIs today without maintaining fragile `kotlinc` internals.
 
 ## Installation
 
-1. **Add the plugin as a git submodule** from the root of your Kotlin Toolchain project:
-   ```sh
-   git submodule add https://github.com/ahmedfathy-m/kotlin-swift-support.git plugins/kotlin-swift-support
-   git commit -m "Add kotlin-swift-support plugin"
-   ```
-   The submodule pins the plugin to a specific commit, so every teammate and CI machine builds against the same version. Anyone who clones your project needs the submodule too:
-   ```sh
-   git clone --recurse-submodules <your-project-url>
-   # or, in an existing clone:
-   git submodule update --init
+Add the repository as a git submodule, from the root of your project:
+
+```sh
+git submodule add https://github.com/ahmedfathy-m/kotlin-swift-support.git plugins/kotlin-swift-support
+git commit -m "Add kotlin-swift-support plugin"
+```
+
+The submodule pins the plugin to a specific commit, so every teammate and CI machine builds against the same version. Anyone who clones your project needs the submodule too:
+
+```sh
+git clone --recurse-submodules <your-project-url>
+# or, in an existing clone:
+git submodule update --init
+```
+
+Then follow the steps for your build tool.
+
+### Gradle
+
+1. **Include the plugin build** in `settings.gradle.kts`:
+   ```kotlin
+   pluginManagement {
+       includeBuild("plugins/kotlin-swift-support/gradle-plugin")
+       repositories {
+           gradlePluginPortal()
+           google()
+           mavenCentral()
+       }
+   }
    ```
 
-2. **Register the plugin** in `project.yaml`. The plugin module lives in the submodule's `plugin/` folder:
+2. **Apply it** in the module that builds the iOS framework. The framework must be static:
+   ```kotlin
+   plugins {
+       kotlin("multiplatform")
+       id("com.fathy.kotlin-swift-support")
+   }
+
+   kotlin {
+       listOf(iosArm64(), iosSimulatorArm64()).forEach {
+           it.binaries.framework {
+               baseName = "Shared"
+               isStatic = true
+           }
+       }
+       sourceSets.commonMain.dependencies {
+           implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+       }
+   }
+   ```
+
+Then `import Shared` in Swift. There is no extra Xcode step: `embedAndSignAppleFrameworkForXcode`, `link*Framework*`, and `assemble*XCFramework` all produce frameworks with the Swift API built in. See [gradle-plugin/README.md](gradle-plugin/README.md) for configuration, multi-module projects, and limitations.
+
+### Kotlin Toolchain
+
+1. **Register the plugin** and its `core` library in `project.yaml`:
    ```yaml
    modules:
      - shared
      - iosApp
-     - plugins/kotlin-swift-support/plugin
+     - plugins/kotlin-swift-support/core
+     - plugins/kotlin-swift-support/toolchain-plugin
    plugins:
-     - ./plugins/kotlin-swift-support/plugin
+     - ./plugins/kotlin-swift-support/toolchain-plugin
    ```
 
-3. **Enable build-time validation** in shared KMP modules (`templates/kotlin.module-template.yaml`):
+2. **Enable build-time validation** in shared KMP modules (`templates/kotlin.module-template.yaml`):
    ```yaml
    plugins:
      kotlin-swift-support:
@@ -47,7 +91,7 @@ It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only S
        generateSwift: false
    ```
 
-4. **Enable Swift generation** in `iosApp/module.yaml`:
+3. **Enable Swift generation** in `iosApp/module.yaml`:
    ```yaml
    plugins:
      kotlin-swift-support:
@@ -59,12 +103,12 @@ It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only S
          - .
    ```
 
-5. **Add an Xcode Run Script phase** (`Apply Kotlin Swift Support`) right after `Build Kotlin`:
+4. **Add an Xcode Run Script phase** (`Apply Kotlin Swift Support`) right after `Build Kotlin`:
    ```sh
-   "${SRCROOT}/../plugins/kotlin-swift-support/plugin/scripts/apply-to-framework.sh"
+   "${SRCROOT}/../plugins/kotlin-swift-support/core/scripts/apply-to-framework.sh"
    ```
 
-Then `import KotlinModules` in Swift. See [plugin/README.md](plugin/README.md) for full configuration reference.
+Then `import KotlinModules` in Swift. See [toolchain-plugin/README.md](toolchain-plugin/README.md) for full configuration reference.
 
 ### Updating the plugin
 
@@ -76,7 +120,16 @@ git add plugins/kotlin-swift-support
 git commit -m "Update kotlin-swift-support"
 ```
 
-> In this repository the plugin sits at `./plugin` and the Showcase app uses it from there; the `plugins/kotlin-swift-support/...` paths above are for projects that consume the plugin.
+**Upgrading a Kotlin Toolchain project from a version with a `plugin/` folder:** that folder was split into `core/` and `toolchain-plugin/`. Update the two `modules` entries and the `plugins` entry in `project.yaml`, and the script path in the Xcode Run Script phase, as shown above. Settings are unchanged.
+
+## Repository Layout
+
+| Folder | Contents |
+| --- | --- |
+| `core/` | Parsers, validators, generators, and `apply-to-framework.sh`. No build tool dependencies. |
+| `toolchain-plugin/` | Kotlin Toolchain adapter. |
+| `gradle-plugin/` | Gradle adapter: a standalone Gradle build that compiles `core/` into the plugin. |
+| `shared/`, `iosApp/` | Showcase app, built with the Kotlin Toolchain. |
 
 ## Features
 
@@ -99,17 +152,18 @@ git commit -m "Update kotlin-swift-support"
 
 ## Roadmap
 
-- [Gradle Plugin Wrapper](Docs/roadmap/gradle-plugin-wrapper.md)
 - [Kotlin Interface Default Method Bridging *(on hold)*](Docs/roadmap/interface-default-methods.md)
 
 ## Build & Test
 
 ```sh
-./kotlin test -m plugin
+./kotlin test -m core
+./kotlin test -m toolchain-plugin
 ./kotlin test -m shared -p jvm
 xcodebuild -project iosApp/module.xcodeproj \
   -scheme Showcase \
   -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath build/xcode \
   build
+(cd gradle-plugin && ./gradlew check)   # links real frameworks on macOS, so it needs Xcode
 ```

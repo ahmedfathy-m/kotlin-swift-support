@@ -1,13 +1,21 @@
 #!/bin/sh
+# Compiles the generated Swift overlay into a static Kotlin framework.
+#
+# Runs as an Xcode Run Script phase (Kotlin Toolchain) or from the Gradle plugin, which overrides the locations:
+#   KOTLIN_SWIFT_SUPPORT_FRAMEWORK_NAME  Framework / Swift module name (default: KotlinModules)
+#   KOTLIN_SWIFT_SUPPORT_FRAMEWORK_DIR   Framework to modify (default: in BUILT_PRODUCTS_DIR)
+#   KOTLIN_SWIFT_SUPPORT_GEN_ROOT        Holds swift/ and <name>.apinotes (default: ${SRCROOT}/../build/kotlin-swift-support)
+#   KOTLIN_SWIFT_SUPPORT_CACHE_DIR       Compiled overlay cache (default: cache/ in the directory above)
 set -eu
 
 FRAMEWORK_NAME="${KOTLIN_SWIFT_SUPPORT_FRAMEWORK_NAME:-KotlinModules}"
-FRAMEWORK_DIR="${BUILT_PRODUCTS_DIR}/${FRAMEWORK_NAME}.framework"
+FRAMEWORK_DIR="${KOTLIN_SWIFT_SUPPORT_FRAMEWORK_DIR:-${BUILT_PRODUCTS_DIR:-}/${FRAMEWORK_NAME}.framework}"
 HEADERS_DIR="${FRAMEWORK_DIR}/Headers"
 MODULES_DIR="${FRAMEWORK_DIR}/Modules"
 FRAMEWORK_BIN="${FRAMEWORK_DIR}/${FRAMEWORK_NAME}"
 
-GEN_ROOT="${SRCROOT}/../build/kotlin-swift-support"
+GEN_ROOT="${KOTLIN_SWIFT_SUPPORT_GEN_ROOT:-${SRCROOT:-}/../build/kotlin-swift-support}"
+CACHE_ROOT="${KOTLIN_SWIFT_SUPPORT_CACHE_DIR:-${GEN_ROOT}/cache}"
 SWIFT_DIR="${GEN_ROOT}/swift"
 APINOTES_SRC="${GEN_ROOT}/${FRAMEWORK_NAME}.apinotes"
 APINOTES_DST="${HEADERS_DIR}/${FRAMEWORK_NAME}.apinotes"
@@ -50,7 +58,7 @@ inject_object_into_archive() {
   arch_name="$3"
 
   if file "${archive_path}" | grep -q "universal binary"; then
-    tmp_thin="${GEN_ROOT}/cache/thin-${arch_name}.a"
+    tmp_thin="${CACHE_ROOT}/thin-${arch_name}.a"
     lipo "${archive_path}" -thin "${arch_name}" -output "${tmp_thin}"
     ar rcs "${tmp_thin}" "${obj_path}"
     lipo "${archive_path}" -replace "${arch_name}" "${tmp_thin}" -output "${archive_path}"
@@ -59,6 +67,8 @@ inject_object_into_archive() {
     ar rcs "${archive_path}" "${obj_path}"
   fi
 }
+
+SWIFTC_VERSION="$(xcrun swiftc --version 2>/dev/null)"
 
 for ARCH in ${ARCHS:-arm64}; do
   if [ "${IS_SIMULATOR}" -eq 1 ]; then
@@ -69,7 +79,7 @@ for ARCH in ${ARCHS:-arm64}; do
     MODULE_BASENAME="${ARCH}-apple-ios"
   fi
 
-  CACHE_DIR="${GEN_ROOT}/cache/${CONFIGURATION:-Debug}-${TRIPLE}"
+  CACHE_DIR="${CACHE_ROOT}/${CONFIGURATION:-Debug}-${TRIPLE}"
   mkdir -p "${CACHE_DIR}"
 
   STAMP_FILE="${CACHE_DIR}/input.sha256"
@@ -78,7 +88,7 @@ for ARCH in ${ARCHS:-arm64}; do
 
   CURRENT_STAMP=$(
     {
-      printf '%s\n' "${TRIPLE}" "${OPT_FLAG}" "${SDKROOT:-}"
+      printf '%s\n' "${TRIPLE}" "${OPT_FLAG}" "${SDKROOT:-}" "${SWIFTC_VERSION}"
       cat "${HEADERS_DIR}/${FRAMEWORK_NAME}.h"
       [ -f "${APINOTES_DST}" ] && cat "${APINOTES_DST}"
       for f in "$@"; do
@@ -99,7 +109,7 @@ for ARCH in ${ARCHS:-arm64}; do
       ${OPT_FLAG} \
       -sdk "${SDKROOT}" \
       -target "${TRIPLE}" \
-      -F "${BUILT_PRODUCTS_DIR}" \
+      -F "$(dirname "${FRAMEWORK_DIR}")" \
       -I "${HEADERS_DIR}" \
       -emit-object -o "${CACHE_OBJ}" \
       -emit-module -emit-module-path "${CACHE_MOD}" \

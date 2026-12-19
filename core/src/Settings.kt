@@ -1,7 +1,5 @@
 package com.fathy.kotlinswiftsupport
 
-import org.jetbrains.amper.plugins.Configurable
-
 /**
  * Target Apple platform pointer bit size, controlling how Kotlin `Int`/`Long` (and `UInt`/`ULong`)
  * map to Swift's pointer-sized `Int`/`UInt` vs fixed-width `Int32`/`Int64` (`UInt32`/`UInt64`).
@@ -19,7 +17,6 @@ enum class PlatformBitSize(val bits: Int) {
     }
 }
 
-@Configurable
 interface Settings {
     /**
      * Module directories (relative to the consumer module root) whose `src` trees are scanned
@@ -120,7 +117,6 @@ interface Settings {
     val swiftStructs: SwiftStructsSettings
 }
 
-@Configurable
 interface SealedEnumsSettings {
     val enabled: Boolean get() = true
 
@@ -136,7 +132,6 @@ interface SealedEnumsSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface EnumsSettings {
     val enabled: Boolean get() = true
 
@@ -159,7 +154,6 @@ interface EnumsSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface FlowsSettings {
     val enabled: Boolean get() = true
 
@@ -167,7 +161,6 @@ interface FlowsSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface PrimitivesSettings {
     val enabled: Boolean get() = true
 
@@ -175,7 +168,6 @@ interface PrimitivesSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface IdentifiableSettings {
     val enabled: Boolean get() = true
 
@@ -189,7 +181,6 @@ interface IdentifiableSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface ImmutableSettings {
     val enabled: Boolean get() = true
 
@@ -209,7 +200,6 @@ interface ImmutableSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface DefaultsAndCopySettings {
     /**
      * Generates Swift convenience `init(...)` overloads and function wrappers preserving Kotlin
@@ -227,7 +217,6 @@ interface DefaultsAndCopySettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface FoundationSettings {
     /**
      * Bridges Kotlin date/time/UUID/binary types (`Instant`, `Duration`, `Uuid`, `ByteArray`, and
@@ -246,7 +235,6 @@ interface FoundationSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface CleanNamingSettings {
     val enabled: Boolean get() = true
 
@@ -269,7 +257,6 @@ interface CleanNamingSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface ValueClassesSettings {
     /**
      * Generates type-safe Swift `RawRepresentable, Hashable, Sendable` wrapper `struct`s for
@@ -283,7 +270,6 @@ interface ValueClassesSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface KDocSettings {
     /**
      * Captures KDoc (`/** ... */`) comments from scanned Kotlin sources and emits formatted Swift
@@ -293,7 +279,6 @@ interface KDocSettings {
     val enabled: Boolean get() = true
 }
 
-@Configurable
 interface SuspendFunctionsSettings {
     /**
      * Generates a Kotlin `Job`-handle bridge (`KotlinSwiftSuspendBridge.kt`) and Swift
@@ -306,7 +291,6 @@ interface SuspendFunctionsSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface ResultsAndThrowsSettings {
     /**
      * Bridges `kotlin.Result<T>` to Swift `Result<T, any Error>`, bridges configured `Either<E, T>`
@@ -335,7 +319,6 @@ interface ResultsAndThrowsSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface ObservablesSettings {
     /**
      * Generates a `@MainActor @Observable` Swift class for every Kotlin class annotated with
@@ -375,7 +358,6 @@ interface ObservablesSettings {
     val exclude: List<String> get() = emptyList()
 }
 
-@Configurable
 interface CombineSettings {
     /**
      * Opt-in: emits `KotlinCombine.swift` with `asPublisher()` on `KotlinFlow`, `KotlinSharedFlow`, and
@@ -385,7 +367,6 @@ interface CombineSettings {
     val enabled: Boolean get() = false
 }
 
-@Configurable
 interface SwiftStructsSettings {
     /**
      * Mirrors every Kotlin `data class` annotated with [annotationName] as a same-named Swift `struct`

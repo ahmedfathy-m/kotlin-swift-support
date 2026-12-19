@@ -1,4 +1,7 @@
 /build/
+/gradle-plugin/build/
+.gradle/
+.kotlin/
 .idea/
 .claude/
 .DS_Store

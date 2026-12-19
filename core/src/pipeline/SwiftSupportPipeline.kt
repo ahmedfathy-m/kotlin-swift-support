@@ -79,7 +79,22 @@ data class GenerationReport(
     val identifiableCount: Int = 0,
     val immutableCount: Int = 0,
     val swiftNameCount: Int = 0,
-)
+) {
+    /** One-line build log message, or null when a validation-only run had nothing to validate. */
+    fun summary(generateSwift: Boolean): String? = when {
+        generateSwift ->
+            "kotlin-swift-support: scanned $scannedFiles Kotlin files, " +
+                "validated $identifiableCount @Identifiable types, " +
+                "$immutableCount @Immutable types, " +
+                "$swiftNameCount @SwiftName annotations, " +
+                "generated $generatedFiles Swift files ($writtenFiles written, $deletedFiles deleted)."
+        identifiableCount > 0 || immutableCount > 0 || swiftNameCount > 0 ->
+            "kotlin-swift-support: validated $identifiableCount @Identifiable types, " +
+                "$immutableCount @Immutable types, and " +
+                "$swiftNameCount @SwiftName annotations across $scannedFiles Kotlin files."
+        else -> null
+    }
+}
 
 class SwiftSupportPipeline(
     private val settings: Settings,
@@ -99,11 +114,21 @@ class SwiftSupportPipeline(
     private val observableParser = ObservableParser()
     private val swiftStructParser = SwiftStructParser()
 
+    /**
+     * @param moduleRootDir consumer module directory that relative paths in [Settings] resolve against.
+     * @param kotlinGeneratedDir receives the generated Kotlin bridge sources.
+     * @param annotationsDir receives the marker annotations ([MarkerAnnotations]). Build tools whose bridges are
+     *   only compiled for iOS pass null and emit the annotations into common sources themselves.
+     * @param sourceRoots directories scanned for Kotlin sources. When null, they are discovered from
+     *   [Settings.sourceModules] using the Kotlin Toolchain layout (`src`, `src@ios`, ...).
+     */
     fun run(
         moduleRootDir: Path,
         kotlinGeneratedDir: Path? = null,
+        annotationsDir: Path? = kotlinGeneratedDir,
+        sourceRoots: List<Path>? = null,
     ): GenerationReport {
-        val kotlinFiles = collectKotlinSourceFiles(moduleRootDir)
+        val kotlinFiles = collectKotlinSourceFiles(sourceRoots ?: toolchainSourceRoots(moduleRootDir))
         val scannedSources = kotlinFiles.map { file ->
             ScannedSource(
                 path = file.toString(),
@@ -139,15 +164,7 @@ class SwiftSupportPipeline(
         val foundationExcludes = settings.foundation.exclude.toSet()
         val usedFoundationTypes = mutableSetOf<FoundationTypeKind>()
 
-        if (kotlinGeneratedDir != null) {
-            val sealedAnnPath = kotlinGeneratedDir.resolve(SealedEnumGenerator.KOTLIN_ANNOTATION_FILE_NAME)
-            if (settings.sealedEnums.enabled && settings.sealedEnums.emitAnnotation) {
-                kotlinGeneratedDir.createDirectories()
-                writeIfChanged(sealedAnnPath, SealedEnumGenerator.generateKotlinAnnotation())
-            } else {
-                sealedAnnPath.deleteIfExists()
-            }
-        }
+        if (annotationsDir != null) MarkerAnnotations.sync(settings, annotationsDir)
         val parsedSealed = sealedParser.parseSources(scannedSources)
         if (settings.sealedEnums.enabled && parsedSealed.errors.isNotEmpty()) {
             throw SealedEnumValidationException(parsedSealed.errors)
@@ -271,15 +288,6 @@ class SwiftSupportPipeline(
         // `@Observable` classes: validated in both modes. The generated Swift class takes the Kotlin
         // class's name, so the Kotlin class is renamed `__Name` everywhere (API Notes + every generator)
         // and bridged through `_fromKotlin` / `kotlinValue` like a `@SwiftStruct`.
-        if (kotlinGeneratedDir != null) {
-            val observableAnnPath = kotlinGeneratedDir.resolve(ObservableGenerator.KOTLIN_ANNOTATION_FILE_NAME)
-            if (settings.observables.enabled && settings.observables.emitAnnotation) {
-                kotlinGeneratedDir.createDirectories()
-                writeIfChanged(observableAnnPath, ObservableGenerator.generateKotlinAnnotation())
-            } else {
-                observableAnnPath.deleteIfExists()
-            }
-        }
         val observableType = if (settings.observables.enabled) {
             ObservableType.parse(settings.observables.type)
         } else {
@@ -970,32 +978,27 @@ class SwiftSupportPipeline(
         }
     }
 
-    private fun collectKotlinSourceFiles(moduleRootDir: Path): List<Path> {
-        val configuredModules = settings.sourceModules.ifEmpty { listOf(".") }
-        val files = mutableListOf<Path>()
-
-        for (relativeModule in configuredModules) {
+    private fun toolchainSourceRoots(moduleRootDir: Path): List<Path> =
+        settings.sourceModules.ifEmpty { listOf(".") }.flatMap { relativeModule ->
             val moduleDir = moduleRootDir.resolve(relativeModule).normalize()
-            if (!moduleDir.exists() || !moduleDir.isDirectory()) continue
-
-            val sourceDirs = Files.list(moduleDir).use { stream ->
+            if (!moduleDir.isDirectory()) return@flatMap emptyList()
+            Files.list(moduleDir).use { stream ->
                 stream
                     .filter { it.isDirectory() && isIncludedSourceDir(it.name) }
                     .sorted()
                     .toList()
             }
+        }
 
-            for (srcDir in sourceDirs) {
-                Files.walk(srcDir).use { stream ->
-                    stream
-                        .filter { it.isRegularFile() && it.name.endsWith(".kt") }
-                        .sorted()
-                        .forEach { files.add(it) }
-                }
+    private fun collectKotlinSourceFiles(sourceRoots: List<Path>): List<Path> =
+        sourceRoots.filter { it.isDirectory() }.flatMap { root ->
+            Files.walk(root).use { stream ->
+                stream
+                    .filter { it.isRegularFile() && it.name.endsWith(".kt") }
+                    .sorted()
+                    .toList()
             }
         }
-        return files
-    }
 
     private fun isIncludedSourceDir(dirName: String): Boolean =
         dirName == "src" ||
@@ -1033,13 +1036,6 @@ class SwiftSupportPipeline(
         }
 
         return written to deleted
-    }
-
-    private fun writeIfChanged(target: Path, content: String): Boolean {
-        val current = if (target.exists() && target.isRegularFile()) target.readText() else null
-        if (current == content) return false
-        target.writeText(content)
-        return true
     }
 
     private companion object {
