@@ -278,13 +278,21 @@ private class SingleFileKDocScanner(
     private fun parseProperty(ownerFqName: String?, kdoc: String?) {
         advance() // val / var
         if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
-        // Skip extension properties (`val Foo.bar`)
-        if (current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT) {
+        // Top-level extension properties (`val Foo<*>.bar`) are keyed `Foo.bar`; member extensions are skipped.
+        val isExtension = current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT
+        if (isExtension && ownerFqName != null) {
             skipRestOfProperty()
             return
         }
-        val propName = current().text
-        advance()
+        val nameParts = mutableListOf<String>()
+        while (current().kind == TokenKind.IDENTIFIER) {
+            nameParts += current().text
+            advance()
+            if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
+            if (current().kind != TokenKind.DOT) break
+            advance()
+        }
+        val propName = nameParts.joinToString(".")
         skipRestOfProperty()
 
         if (kdoc != null) {

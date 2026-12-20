@@ -694,7 +694,7 @@ class SwiftSupportPipeline(
             ).generate(
                 files = cleanNamingResult.topLevelFiles
                     .map { it.withoutClaimedMembers(resultThrowsClaims) }
-                    .filter { it.functions.isNotEmpty() || it.properties.isNotEmpty() },
+                    .filter { it.functions.isNotEmpty() || it.properties.isNotEmpty() || it.extensionProperties.isNotEmpty() },
                 hierarchies = filteredHierarchies,
                 interfaceNames = parsedSealed.interfaceNames,
                 hiddenSealedEnumMap = hiddenSealedEnumMap,

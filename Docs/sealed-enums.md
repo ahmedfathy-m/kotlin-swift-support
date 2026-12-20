@@ -57,6 +57,7 @@ viewModel.setEvent(event: .refresh)
 - **Destructured associated values:** `data object` / property-less subtypes become payload-less cases (`case idle`); subtypes with public primary-constructor properties become destructured associated values (`case loaded(value: T)`). Subtypes in separate files within the same package are discovered automatically.
 - **Empty sealed interfaces:** Emitted as uninhabited `Sealed, Hashable` enums.
 - **Bidirectional `Sealed` conformance:** Every constructible enum conforms to `protocol Sealed` (`associatedtype SealedType`, `var sealedValue: SealedType`, `static func _fromSealed(_ value: SealedType) -> Self`), including `Void` ↔ `KotlinUnit` bridging.
+- **Extension properties:** Top-level read-only extension properties (`val LoadingState<*>.isLoaded: Boolean`) are emitted as Swift extensions of the generated enum (`state.isLoaded`). They need an explicit type and a receiver that isn't nullable or limited to specific type arguments, and their name can't match an enum case. Requires `cleanNaming.bridgeTopLevel` (on by default). Extension *functions* and `var`s are not bridged.
 - **Automatic member refinement:** Properties, functions, constructors, `copy(...)`, Flows, and `@Observable` classes referencing `@SwiftEnumRepresentable` types are refined to accept and return the Swift enums directly.
 
 ---

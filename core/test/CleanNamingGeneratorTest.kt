@@ -85,6 +85,95 @@ class CleanNamingGeneratorTest {
     }
 
     @Test
+    fun `bridges extension properties of hidden sealed types onto the generated Swift enums`() {
+        val root = Files.createTempDirectory("kss-sealed-extension-props")
+        val srcDir = root.resolve("src").createDirectories()
+        srcDir.resolve("LoadingState.kt").writeText(
+            """
+            package com.example.base
+
+            import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
+
+            @SwiftEnumRepresentable
+            sealed interface LoadingState<out T> {
+                data object Idle : LoadingState<Nothing>
+                data class Loaded<T>(val value: T) : LoadingState<T>
+                data class Failure(val message: String) : LoadingState<Nothing>
+            }
+
+            /** Whether the value is available. */
+            val LoadingState<*>.isLoaded: Boolean
+                get() = when (this) {
+                    is LoadingState.Loaded<*> -> true
+                    else -> false
+                }
+
+            val <T> LoadingState<T>.attempts: Long get() = 1L
+
+            // Not bridged.
+            val LoadingState<*>.idle: Boolean get() = true
+            val LoadingState<*>?.isMissing: Boolean get() = this == null
+            val LoadingState<String>.isBlank: Boolean get() = true
+            val <T : Any> LoadingState<T>.isBounded: Boolean get() = true
+            val <T> LoadingState<T>.valueOrNull: T? get() = null
+            val LoadingState.Failure.isEmpty: Boolean get() = message.isEmpty()
+            val LoadingState<*>.inferred get() = true
+            private val LoadingState<*>.secret: Boolean get() = true
+            var LoadingState<*>.flag: Boolean
+                get() = true
+                set(value) {}
+            """.trimIndent(),
+        )
+        srcDir.resolve("AppErrorSupport.kt").writeText(
+            """
+            package com.example.ui
+
+            import com.example.base.AppError
+
+            val AppError.isRetryable: Boolean get() = true
+            val String.isURL: Boolean get() = true
+
+            fun retryLimit(): Long = 3L
+            """.trimIndent(),
+        )
+        srcDir.resolve("AppError.kt").writeText(
+            """
+            package com.example.base
+
+            import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
+
+            @SwiftEnumRepresentable
+            sealed class AppError {
+                data object Network : AppError()
+            }
+            """.trimIndent(),
+        )
+
+        SwiftSupportPipeline(testSettings()).run(root)
+
+        val swift = root.resolve("generated/KotlinTopLevel.swift").readText()
+        val apiNotes = root.resolve("KotlinModules.apinotes").readText()
+
+        // Interface receiver: a static function on the facade, which stays visible.
+        assertContains(
+            swift,
+            "public extension LoadingState {\n" +
+                "    /// Whether the value is available.\n" +
+                "    var isLoaded: Bool {\n        LoadingStateKt.isLoaded(sealedValue)\n    }\n}",
+        )
+        assertContains(swift, "    var attempts: Int {\n        Int(LoadingStateKt.attempts(sealedValue))\n    }")
+        assertFalse(apiNotes.contains("__LoadingStateKt"))
+
+        // Class receiver: an Objective-C category property.
+        assertContains(swift, "public extension AppError {\n    var isRetryable: Bool {\n        sealedValue.isRetryable\n    }\n}")
+        assertContains(swift, "public func retryLimit() -> Int {")
+
+        for (name in listOf("idle", "isMissing", "isBlank", "isBounded", "valueOrNull", "isEmpty", "inferred", "secret", "flag", "isURL")) {
+            assertFalse(swift.contains("var $name"), "$name must not be bridged")
+        }
+    }
+
+    @Test
     fun `strips Objective-C ARC do prefix on member methods without touching non-ARC prefixes`() {
         val root = Files.createTempDirectory("kss-do-prefix")
         val srcDir = root.resolve("src").createDirectories()

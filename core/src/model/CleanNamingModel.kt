@@ -43,6 +43,16 @@ data class TopLevelFunctionDecl(
     val swiftName: ParsedSwiftFunctionName? = null,
 )
 
+/** A read-only top-level extension property (`val LoadingState<*>.isLoaded: Boolean`). */
+data class ExtensionPropertyDecl(
+    /** Receiver type as written, without type arguments (`LoadingState`). */
+    val receiverName: String,
+    /** Fully-qualified receiver name when the file imports it explicitly. */
+    val importedReceiverFqName: String?,
+    val name: String,
+    val type: KotlinTypeRef,
+)
+
 data class TopLevelFileDecl(
     val sourcePath: String,
     val fileNameStem: String,
@@ -50,6 +60,8 @@ data class TopLevelFileDecl(
     val functions: List<TopLevelFunctionDecl>,
     val properties: List<TopLevelPropertyDecl>,
     val hasUnbridgedPublicMembers: Boolean,
+    /** Candidates only: the generator bridges those whose receiver became a Swift enum. */
+    val extensionProperties: List<ExtensionPropertyDecl> = emptyList(),
 ) {
     val facadeClassName: String
         get() = "${fileNameStem.replaceFirstChar { it.uppercaseChar() }}Kt"

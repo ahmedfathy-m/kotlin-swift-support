@@ -1,6 +1,7 @@
 package com.fathy.kotlinswiftsupport.parser
 
 import com.fathy.kotlinswiftsupport.model.CleanNamingScanResult
+import com.fathy.kotlinswiftsupport.model.ExtensionPropertyDecl
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
 import com.fathy.kotlinswiftsupport.model.ParsedSwiftFunctionName
 import com.fathy.kotlinswiftsupport.model.SealedFunctionParam
@@ -10,6 +11,7 @@ import com.fathy.kotlinswiftsupport.model.TopLevelFileDecl
 import com.fathy.kotlinswiftsupport.model.TopLevelFunctionDecl
 import com.fathy.kotlinswiftsupport.model.TopLevelPropertyDecl
 import com.fathy.kotlinswiftsupport.model.Visibility
+import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
 
 /**
  * Scans Kotlin sources for:
@@ -174,6 +176,7 @@ private class SingleFileCleanNamingScanner(
     private val extensionSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
     private val topLevelFunctions = mutableListOf<TopLevelFunctionDecl>()
     private val topLevelProperties = mutableListOf<TopLevelPropertyDecl>()
+    private val extensionProperties = mutableListOf<ExtensionPropertyDecl>()
     private var hasUnbridgedPublicTopLevel = false
     private var swiftNameCount = 0
     private val errors = mutableListOf<SwiftNameValidationError>()
@@ -203,7 +206,7 @@ private class SingleFileCleanNamingScanner(
         val topLevelFile = if (bridgeTopLevel &&
             fileNameStem.isNotEmpty() &&
             !isExcluded(fileNameStem, facadeClassName, if (packageName.isEmpty()) facadeClassName else "$packageName.$facadeClassName") &&
-            (topLevelFunctions.isNotEmpty() || topLevelProperties.isNotEmpty())
+            (topLevelFunctions.isNotEmpty() || topLevelProperties.isNotEmpty() || extensionProperties.isNotEmpty())
         ) {
             TopLevelFileDecl(
                 sourcePath = sourcePath,
@@ -212,6 +215,7 @@ private class SingleFileCleanNamingScanner(
                 functions = topLevelFunctions,
                 properties = topLevelProperties,
                 hasUnbridgedPublicMembers = hasUnbridgedPublicTopLevel,
+                extensionProperties = extensionProperties,
             )
         } else {
             null
@@ -495,9 +499,12 @@ private class SingleFileCleanNamingScanner(
         val isConst = "const" in modifiers
         val isExpect = "expect" in modifiers
 
+        val typeParamsStart = idx
         if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
+        val typeParamTokens = tokens.subList(typeParamsStart, idx)
         // Extension property (`val Foo.bar: String`)
         if (current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT) {
+            // The receiver's `*Kt` facade stays visible: extensions on types that aren't Swift enums are only there.
             if (isPublic) hasUnbridgedPublicTopLevel = true
             if (swiftNameAnn != null) {
                 errors += SwiftNameValidationError(
@@ -507,7 +514,14 @@ private class SingleFileCleanNamingScanner(
                     "@SwiftName is not supported on extension properties",
                 )
             }
+            val property = parseExtensionProperty(typeParamTokens)
             skipRestOfProperty()
+            if (property != null && isPublic && !isVar && !isExpect) {
+                val fqProp = if (packageName.isEmpty()) property.name else "$packageName.${property.name}"
+                if (!isExcluded(property.name, "${property.receiverName}.${property.name}", fqProp)) {
+                    extensionProperties += property
+                }
+            }
             return
         }
 
@@ -576,6 +590,51 @@ private class SingleFileCleanNamingScanner(
             type = typeRef,
             isMutable = isVar && !isConst && !hasRestrictedSetter,
             swiftName = swiftNameAnn?.stringArg?.trim(),
+        )
+    }
+
+    /**
+     * Reads `Receiver<*>.name: Type`. Returns `null` unless it applies to every instantiation of a non-null
+     * receiver and has an explicit type that doesn't depend on the receiver's type arguments.
+     */
+    private fun parseExtensionProperty(typeParamTokens: List<Token>): ExtensionPropertyDecl? {
+        // A bounded type parameter (`<T : Foo>`) restricts the receiver.
+        if (typeParamTokens.any { it.kind == TokenKind.COLON }) return null
+        val typeParams = typeParamTokens.filter { it.kind == TokenKind.IDENTIFIER }.map { it.text }.toSet()
+
+        val parts = mutableListOf<String>()
+        var receiverArgs = emptyList<KotlinTypeRef>()
+        while (current().kind == TokenKind.IDENTIFIER) {
+            parts += current().text
+            advance()
+            if (current().kind == TokenKind.LT) {
+                if (receiverArgs.isNotEmpty()) return null
+                advance()
+                val args = mutableListOf<KotlinTypeRef>()
+                while (!isAtEnd() && current().kind != TokenKind.GT) {
+                    args += parseTypeRef() ?: return null
+                    if (current().kind == TokenKind.COMMA) advance()
+                }
+                advance()
+                receiverArgs = args
+            }
+            if (current().kind != TokenKind.DOT) break
+            advance()
+        }
+        if (parts.size < 2 || current().kind != TokenKind.COLON) return null
+        advance()
+        val type = parseTypeRef() ?: return null
+
+        val appliesToAllReceivers = receiverArgs.all { it.isStarProjection || (it.name in typeParams && !it.isNullable) } &&
+            receiverArgs.filterNot { it.isStarProjection }.let { args -> args.distinctBy { it.name }.size == args.size }
+        if (!appliesToAllReceivers || isFlowOrFunction(type) || KotlinObjCNaming.containsTypeParam(type, typeParams)) return null
+
+        val receiver = parts.dropLast(1)
+        return ExtensionPropertyDecl(
+            receiverName = receiver.joinToString("."),
+            importedReceiverFqName = imports[receiver.first()]?.let { (listOf(it) + receiver.drop(1)).joinToString(".") },
+            name = parts.last(),
+            type = type,
         )
     }
 
