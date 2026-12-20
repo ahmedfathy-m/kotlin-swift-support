@@ -11,9 +11,17 @@ It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only S
 | **Kotlin upgrades** | Tied to unstable `kotlinc` FIR/IR internals; breaks across releases. | Zero `kotlinc` coupling; works immediately on new Kotlin releases. |
 | **Build systems** | Deep compiler hooks per build tool. | Pure JVM generator with thin Gradle and Kotlin Toolchain adapters. |
 | **Visibility** | Full compiler symbols, inferred types, and external `.klib`s. | Scans `sourceModules` only; inferred public types and external types may need explicit annotations/hints. |
+| **Framework injection** | Can run inside the framework link itself. | Needs the linked framework, so it depends on the build tool: part of the link task in Gradle, an extra Xcode phase with the Kotlin Toolchain. |
 | **ABI** | Can rewrite IR or bypass Obj-C (Swift Export). | Refines Obj-C export via Clang API Notes + a compiled Swift overlay. |
 
 **Why we chose a source plugin:** instant Kotlin version upgrades, first-class Gradle and Kotlin Toolchain support, fast iteration, and idiomatic Swift 6 / SwiftUI APIs today without maintaining fragile `kotlinc` internals.
+
+### Limitations we accept
+
+- **Kotlin Toolchain projects need an Xcode Run Script phase.** `apply-to-framework.sh` can only run once the framework is linked, and Kotlin Toolchain 0.15 gives plugins no hook there: they can only contribute sources, resources and cinterop definitions before compilation, they can't request the linked framework, and their tasks can't depend on the toolchain's own link task. A custom command wouldn't help, because Xcode would still need a phase to call it. This is a limit of the toolchain's plugin API, not of reading source files: the Gradle plugin uses the same generator and needs no phase. If a later version adds a post-link hook, the script can move into the plugin with no change to the generated Swift API.
+- **Only source text is visible.** Types from libraries aren't resolved, so some have to be named in the settings (e.g. `observables.baseClasses: [androidx.lifecycle.ViewModel]`), and some unsupported declarations are skipped without a warning. If something is missing in Swift, check the feature's page in `Docs/` first.
+
+A compiler plugin could probably remove both (untested), at the cost of rewriting the parsers, adapting the generators, following `kotlinc` internals on every Kotlin release, and publishing the plugin to a Maven repository (the Kotlin Toolchain documents only Maven coordinates for compiler plugins). It would still have to compile the Swift overlay and add it to the framework. We'd reconsider if the gaps in source parsing cost more than that.
 
 ## Installation
 
