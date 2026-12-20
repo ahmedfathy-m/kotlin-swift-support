@@ -457,15 +457,22 @@ internal class ObservableGenerator(
                 appendDocComment(fnDoc, indent = "    ")
                 append(rendered)
             }
-            // 6b. Top-level `suspend` extension functions whose receiver & bounds match this type.
+            // 6b. `suspend` functions bridged only onto concrete subclasses: matching top-level extensions, and
+            // members of a traced generic superclass that use its type parameters (the superclass can't forward those).
             if (suspend != null) {
                 val suspendOwner = suspend.scan.owners.firstOrNull { it.fqName == fq }
                 if (suspendOwner != null) {
                     for (decl in suspendOwner.functions) {
-                        if (decl.extensionPackageName == null) continue
-                        val key = decl.name to decl.params.size
-                        if (!emittedFunctionKeys.add(key)) continue
+                        val arity = decl.params.size
+                        if (decl.extensionPackageName == null && !isSuspendMemberOfAncestor(decl.name, arity)) continue
+                        if (isSuspendForwardedByAncestor(decl.name, arity, suspend)) continue
+                        if (!emittedFunctionKeys.add(decl.name to arity)) continue
                         appendLine()
+                        if (decl.extensionPackageName == null) {
+                            val fnDoc = (listOf(fq) + observableAncestors)
+                                .firstNotNullOfOrNull { kdoc.functionDoc(it, decl.name, arity) }
+                            appendDocComment(fnDoc, indent = "    ")
+                        }
                         append(renderSuspendDecl(decl, suspendOwner, suspend))
                     }
                 }
@@ -568,6 +575,18 @@ internal class ObservableGenerator(
 
             appendLine("}")
         }
+
+        /** Whether a generated superclass declares this public `suspend` member (so this class doesn't list it). */
+        private fun isSuspendMemberOfAncestor(name: String, arity: Int): Boolean =
+            observableAncestors.any { ancestor ->
+                allTypesByFqName[ancestor]?.functions.orEmpty().any { it.isSuspend && it.name == name && it.params.size == arity }
+            }
+
+        /** Whether a generated superclass already forwards this `suspend` function, so this class inherits it in Swift. */
+        private fun isSuspendForwardedByAncestor(name: String, arity: Int, ctx: ObservableSuspendContext): Boolean =
+            ctx.scan.owners.any { owner ->
+                owner.fqName in observableAncestors && owner.functions.any { it.name == name && it.params.size == arity }
+            }
 
         private fun renderFunction(fn: ObservableFunction): String? {
             val arity = fn.params.size

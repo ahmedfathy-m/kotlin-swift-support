@@ -486,6 +486,72 @@ class ObservableGeneratorTest {
     }
 
     @Test
+    fun `traceInheritance forwards generic superclass suspend members once, from the first concrete subclass`() {
+        val source = """
+            package com.example.mvi
+
+            import androidx.lifecycle.ViewModel
+            import kotlinx.coroutines.flow.MutableStateFlow
+            import kotlinx.coroutines.flow.StateFlow
+
+            interface ViewState
+            interface ViewEvent
+
+            abstract class BaseViewModel<State : ViewState, Event : ViewEvent>(initialState: State) : ViewModel() {
+                val viewState: StateFlow<State> = MutableStateFlow(initialState)
+                fun setEvent(event: Event) {}
+
+                /** Sends an event and waits for the state. */
+                suspend fun setEvent(event: Event, until: (State) -> Boolean) {}
+                suspend fun reload(force: Boolean) {}
+                open suspend fun load(event: Event) {}
+                protected suspend fun hidden(event: Event) {}
+            }
+
+            data class PostsState(val count: Long = 0L) : ViewState
+            @SwiftEnumRepresentable
+            sealed interface PostsEvent : ViewEvent {
+                data object Refresh : PostsEvent
+            }
+
+            abstract class FeedViewModel : BaseViewModel<PostsState, PostsEvent>(PostsState())
+            open class PostsViewModel : FeedViewModel() {
+                override suspend fun load(event: PostsEvent) {}
+            }
+            class SearchPostsViewModel : PostsViewModel()
+        """.trimIndent()
+
+        withFixture(source) { root, kotlinGenDir ->
+            SwiftSupportPipeline(
+                testSettings(traceInheritance = true, baseClasses = listOf("androidx.lifecycle.ViewModel")),
+            ).run(root, kotlinGeneratedDir = kotlinGenDir)
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            fun section(name: String) = swift.substringAfter("// MARK: - $name\n").substringBefore("// MARK: -")
+
+            val posts = section("PostsViewModel")
+            assertContains(
+                posts,
+                "    /// Sends an event and waits for the state.\n" +
+                    "    public func setEvent(event: PostsEvent, until: @escaping (PostsState) -> Bool, " +
+                    "isolation: isolated (any Actor)? = #isolation) async throws {\n" +
+                    "        try await kotlinObject.setEvent(event: event, until: until, isolation: isolation)\n    }",
+            )
+            assertContains(posts, "public func load(event: PostsEvent, isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertFalse(posts.contains("func reload"), "the generic superclass forwards members that don't use its type parameters")
+
+            val base = section("BaseViewModel")
+            assertContains(base, "public func setEvent(event: Event) {")
+            assertContains(base, "public func reload(force: Bool, isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertFalse(base.contains("until:"), "the generic superclass has no bridge for members using its type parameters")
+
+            assertFalse(section("FeedViewModel").contains("func "), "abstract superclasses have no bridge to forward to")
+            assertFalse(section("SearchPostsViewModel").contains("func setEvent"), "inherited from PostsViewModel in Swift")
+            assertFalse(section("SearchPostsViewModel").contains("func load"), "inherited from PostsViewModel in Swift")
+            assertFalse(swift.contains("func hidden"), "protected members stay hidden")
+        }
+    }
+
+    @Test
     fun `traceInheritance rejects sealed and non-public superclasses`() {
         val source = """
             package com.example.bad
