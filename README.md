@@ -4,6 +4,8 @@ A source-level plugin for Gradle and the Kotlin Toolchain that turns Kotlin Mult
 
 It generates Clang API Notes, on-demand Kotlin bridge helpers, and a read-only Swift overlay compiled directly into `KotlinModules.framework` — no editable generated Swift files in Xcode.
 
+To see every feature in a SwiftUI app, check out the [showcase app](https://github.com/ahmedfathy-m/kotlin-swift-support-showcase).
+
 ## Compiler Plugin vs. Source Plugin
 
 | | Compiler Plugin (e.g. SKIE, Swift Export) | Source Plugin (`kotlin-swift-support`) |
@@ -137,7 +139,6 @@ git commit -m "Update kotlin-swift-support"
 | `core/` | Parsers, validators, generators, and `apply-to-framework.sh`. No build tool dependencies. |
 | `toolchain-plugin/` | Kotlin Toolchain adapter. |
 | `gradle-plugin/` | Gradle adapter: a standalone Gradle build that compiles `core/` into the plugin. |
-| `shared/`, `iosApp/` | Showcase app, built with the Kotlin Toolchain. |
 
 ## Features
 
@@ -167,11 +168,7 @@ git commit -m "Update kotlin-swift-support"
 ```sh
 ./kotlin test -m core
 ./kotlin test -m toolchain-plugin
-./kotlin test -m shared -p jvm
-xcodebuild -project iosApp/module.xcodeproj \
-  -scheme Showcase \
-  -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath build/xcode \
-  build
 (cd gradle-plugin && ./gradlew check)   # links real frameworks on macOS, so it needs Xcode
 ```
+
+The [showcase app](https://github.com/ahmedfathy-m/kotlin-swift-support-showcase) is the end-to-end check for the Kotlin Toolchain: point its submodule at your change, then build it.

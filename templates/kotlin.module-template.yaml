@@ -1,8 +1,0 @@
-settings:
-  kotlin:
-    version: 2.5.0
-
-plugins:
-  kotlin-swift-support:
-    enabled: true
-    generateSwift: false
