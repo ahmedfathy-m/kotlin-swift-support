@@ -77,8 +77,11 @@ class BridgedKotlinTypeMap(
     entries: Map<String, String>,
     private val structKeys: Set<String>,
     private val observableDowncastHiddenTypes: Map<String, String> = emptyMap(),
+    private val interfaceMirrorKeys: Set<String> = emptySet(),
 ) : Map<String, String> by entries {
     fun isStructKey(name: String): Boolean = name in structKeys
+
+    fun isInterfaceMirrorKey(name: String): Boolean = name in interfaceMirrorKeys
 
     /**
      * When a concrete `@Observable` subclass inherits `kotlinValue` from a concrete `@Observable`
@@ -88,9 +91,13 @@ class BridgedKotlinTypeMap(
     fun observableDowncastHiddenType(name: String): String? = observableDowncastHiddenTypes[name]
 }
 
-/** True when [name] refers to a `@SwiftStruct` mirror in a [BridgedKotlinTypeMap] (never for plain maps). */
+/** True when [name] refers to a `@SwiftStruct`, `@Observable`, or mirrored interface in a [BridgedKotlinTypeMap]. */
 fun Map<String, String>.isSwiftStructKey(name: String): Boolean =
     (this as? BridgedKotlinTypeMap)?.isStructKey(name) == true
+
+/** True when [name] refers to a mirrored Kotlin interface (`interfaceDefaults`) bridged via `_NameBridge`. */
+fun Map<String, String>.isInterfaceMirrorKey(name: String): Boolean =
+    (this as? BridgedKotlinTypeMap)?.isInterfaceMirrorKey(name) == true
 
 fun Map<String, String>.observableDowncastHiddenType(name: String): String? =
     (this as? BridgedKotlinTypeMap)?.observableDowncastHiddenType(name)

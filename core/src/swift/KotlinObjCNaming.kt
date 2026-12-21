@@ -3,6 +3,7 @@ package com.fathy.kotlinswiftsupport.swift
 import com.fathy.kotlinswiftsupport.PlatformBitSize
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
+import com.fathy.kotlinswiftsupport.model.isInterfaceMirrorKey
 
 internal data class PrimitiveSpec(
     val swiftType: String,
@@ -311,10 +312,17 @@ internal object KotlinObjCNaming {
             return if (typeRef.isNullable) "$withArgs?" else withArgs
         }
 
-        // 2b. Hidden Kotlin enum class -> generated native Swift enum.
+        // 2b. Hidden Kotlin enum class / `@SwiftStruct` / `@Observable` / mirrored interface.
         val hiddenKotlinEnumName = hiddenKotlinEnumMap[baseName] ?: hiddenKotlinEnumMap[simpleName]
         if (hiddenKotlinEnumName != null) {
-            return if (typeRef.isNullable) "$hiddenKotlinEnumName?" else hiddenKotlinEnumName
+            val isMirrorInterface = hiddenKotlinEnumMap.isInterfaceMirrorKey(baseName) ||
+                hiddenKotlinEnumMap.isInterfaceMirrorKey(simpleName)
+            val typeName = if (isMirrorInterface) "any $hiddenKotlinEnumName" else hiddenKotlinEnumName
+            return when {
+                !typeRef.isNullable -> typeName
+                isMirrorInterface -> "($typeName)?"
+                else -> "$typeName?"
+            }
         }
 
         // 2c. Bridged Kotlin value class -> generated Swift RawRepresentable wrapper struct.

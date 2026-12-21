@@ -3,6 +3,7 @@ package com.fathy.kotlinswiftsupport.swift
 import com.fathy.kotlinswiftsupport.PlatformBitSize
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
+import com.fathy.kotlinswiftsupport.model.isInterfaceMirrorKey
 import com.fathy.kotlinswiftsupport.model.observableDowncastHiddenType
 
 /**
@@ -170,13 +171,20 @@ internal object SwiftValueBridge {
             }
         }
 
-        // 1b. Hidden Kotlin enum class -> native Swift enum.
+        // 1b. Hidden Kotlin enum class / `@SwiftStruct` / `@Observable` / mirrored interface.
         val kotlinEnumName = hiddenKotlinEnumMap[typeRef.name] ?: hiddenKotlinEnumMap[simple]
         if (kotlinEnumName != null) {
-            return if (typeRef.isNullable) {
-                "$expr.map($kotlinEnumName._fromKotlin)"
+            val isMirrorInterface = hiddenKotlinEnumMap.isInterfaceMirrorKey(typeRef.name) ||
+                hiddenKotlinEnumMap.isInterfaceMirrorKey(simple)
+            val fromFn = if (isMirrorInterface) {
+                "${InterfaceDefaultsGenerator.bridgeEnumName(kotlinEnumName)}.fromKotlin"
             } else {
-                "$kotlinEnumName._fromKotlin($expr)"
+                "$kotlinEnumName._fromKotlin"
+            }
+            return if (typeRef.isNullable) {
+                "$expr.map($fromFn)"
+            } else {
+                "$fromFn($expr)"
             }
         }
 
@@ -458,9 +466,15 @@ internal object SwiftValueBridge {
             return if (typeRef.isNullable) "$expr?.sealedValue" else "$expr.sealedValue"
         }
 
-        // 2b. Hidden Kotlin enum class / `@SwiftStruct` / `@Observable`.
+        // 2b. Hidden Kotlin enum class / `@SwiftStruct` / `@Observable` / mirrored interface.
         val kotlinEnumName = hiddenKotlinEnumMap[typeRef.name] ?: hiddenKotlinEnumMap[simple]
         if (kotlinEnumName != null) {
+            val isMirrorInterface = hiddenKotlinEnumMap.isInterfaceMirrorKey(typeRef.name) ||
+                hiddenKotlinEnumMap.isInterfaceMirrorKey(simple)
+            if (isMirrorInterface) {
+                val toFn = "${InterfaceDefaultsGenerator.bridgeEnumName(kotlinEnumName)}.toKotlin"
+                return if (typeRef.isNullable) "$expr.map($toFn)" else "$toFn($expr)"
+            }
             val downcastHidden = hiddenKotlinEnumMap.observableDowncastHiddenType(typeRef.name)
                 ?: hiddenKotlinEnumMap.observableDowncastHiddenType(simple)
             if (downcastHidden != null) {
@@ -654,7 +668,7 @@ internal object SwiftValueBridge {
      * `Double`, `UByte`, `UShort`, `UInt`, `ULong`, `Char`). Reference-backed value classes
      * (such as `String` or `Uuid`) are always exported as `id` (`Any`) in Objective-C.
      */
-    private fun isUnboxedInObjC(
+    internal fun isUnboxedInObjC(
         spec: BridgedValueClassSpec,
         valueClassMap: Map<String, BridgedValueClassSpec>,
         visited: Set<String> = emptySet(),

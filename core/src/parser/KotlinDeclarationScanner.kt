@@ -22,6 +22,10 @@ internal data class ScannedProperty(
     val delegate: String? = null,
     /** `var` whose setter is `private` / `internal` / `protected` (read-only outside the type). */
     val hasRestrictedSetter: Boolean = false,
+    /** Property declares a getter body (`get() = ...` or `get() { ... }`), e.g. an interface default property. */
+    val hasDefaultGetter: Boolean = false,
+    /** Property declares a setter body (`set(value) = ...` or `set(value) { ... }`), e.g. an interface default `var`. */
+    val hasDefaultSetter: Boolean = false,
 )
 
 /** A member function header (body skipped). */
@@ -37,6 +41,8 @@ internal data class ScannedFunction(
     /** Expression body (`= ...`) without an explicit return type: the type is inferred, not known. */
     val hasInferredReturnType: Boolean,
     val line: Int,
+    /** Function declares a body (`{ ... }` or `= ...`), i.e. a default implementation on an interface. */
+    val hasBody: Boolean = false,
 ) {
     val visibility: Visibility
         get() = when {
@@ -180,6 +186,8 @@ internal class KotlinDeclarationScanner(
     private val wildcardImports = mutableSetOf<String>()
     private val decls = mutableListOf<ScannedTypeDecl>()
     private var restrictedSetterSeen = false
+    private var defaultGetterSeen = false
+    private var defaultSetterSeen = false
 
     fun parseFile(): List<ScannedTypeDecl> {
         while (!isAtEnd()) {
@@ -487,6 +495,7 @@ internal class KotlinDeclarationScanner(
         } else {
             null
         }
+        val hasBody = current().kind == TokenKind.LBRACE || current().kind == TokenKind.EQUALS
         return ScannedFunction(
             name = name,
             params = params,
@@ -497,6 +506,7 @@ internal class KotlinDeclarationScanner(
             hasVararg = hasVararg,
             hasInferredReturnType = returnType == null && current().kind == TokenKind.EQUALS,
             line = fnLine,
+            hasBody = hasBody,
         )
     }
 
@@ -682,6 +692,8 @@ internal class KotlinDeclarationScanner(
             }
         }
         restrictedSetterSeen = false
+        defaultGetterSeen = false
+        defaultSetterSeen = false
         skipRestOfProperty()
 
         properties += ScannedProperty(
@@ -694,6 +706,8 @@ internal class KotlinDeclarationScanner(
             isLateinit = "lateinit" in modifiers,
             delegate = delegate,
             hasRestrictedSetter = restrictedSetterSeen,
+            hasDefaultGetter = defaultGetterSeen,
+            hasDefaultSetter = defaultSetterSeen,
         )
     }
 
@@ -1019,10 +1033,21 @@ internal class KotlinDeclarationScanner(
             if ((checkIdentifier("get") || checkIdentifier("set")) &&
                 (peek(1).kind == TokenKind.LPAREN || peek(1).kind == TokenKind.SEMICOLON || peek(1).line > current().line)
             ) {
+                val isGetter = checkIdentifier("get")
                 advance()
                 if (current().kind == TokenKind.LPAREN) skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
-                if (current().kind == TokenKind.EQUALS) { advance(); skipExprUntilNextDecl() }
-                else if (current().kind == TokenKind.LBRACE) skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                if (current().kind == TokenKind.COLON) {
+                    advance()
+                    parseTypeRef()
+                }
+                if (current().kind == TokenKind.EQUALS) {
+                    if (isGetter) defaultGetterSeen = true else defaultSetterSeen = true
+                    advance()
+                    skipExprUntilNextDecl()
+                } else if (current().kind == TokenKind.LBRACE) {
+                    if (isGetter) defaultGetterSeen = true else defaultSetterSeen = true
+                    skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE)
+                }
                 continue
             }
             if (isDeclarationStart()) return
@@ -1038,7 +1063,13 @@ internal class KotlinDeclarationScanner(
                 TokenKind.EQUALS -> { advance(); skipExprUntilNextDecl(); return }
                 TokenKind.LPAREN -> { skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN); line = tokens[idx - 1].line }
                 else -> {
-                    if (current().line > line && isDeclarationStart()) return
+                    if (current().line > line && (
+                    isDeclarationStart() ||
+                        ((checkIdentifier("get") || checkIdentifier("set")) && peek(1).kind == TokenKind.LPAREN)
+                    )
+            ) {
+                return
+            }
                     line = current().line
                     advance()
                 }
@@ -1050,7 +1081,13 @@ internal class KotlinDeclarationScanner(
         var line = if (!isAtEnd()) current().line else -1
         while (!isAtEnd() && current().kind != TokenKind.RBRACE) {
             if (current().kind == TokenKind.SEMICOLON) { advance(); return }
-            if (current().line > line && isDeclarationStart()) return
+            if (current().line > line && (
+                    isDeclarationStart() ||
+                        ((checkIdentifier("get") || checkIdentifier("set")) && peek(1).kind == TokenKind.LPAREN)
+                    )
+            ) {
+                return
+            }
             when (current().kind) {
                 TokenKind.LBRACE -> { skipBalanced(TokenKind.LBRACE, TokenKind.RBRACE); line = tokens[idx - 1].line }
                 TokenKind.LPAREN -> { skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN); line = tokens[idx - 1].line }

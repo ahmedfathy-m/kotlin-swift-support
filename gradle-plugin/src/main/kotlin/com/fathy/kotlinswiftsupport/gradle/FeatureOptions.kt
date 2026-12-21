@@ -8,6 +8,7 @@ import com.fathy.kotlinswiftsupport.FlowsSettings
 import com.fathy.kotlinswiftsupport.FoundationSettings
 import com.fathy.kotlinswiftsupport.IdentifiableSettings
 import com.fathy.kotlinswiftsupport.ImmutableSettings
+import com.fathy.kotlinswiftsupport.InterfaceDefaultsSettings
 import com.fathy.kotlinswiftsupport.KDocSettings
 import com.fathy.kotlinswiftsupport.ObservablesSettings
 import com.fathy.kotlinswiftsupport.PrimitivesSettings
@@ -404,5 +405,24 @@ abstract class SwiftStructsOptions {
         override val enabled: Boolean = this@SwiftStructsOptions.enabled.get()
         override val annotationName: String = this@SwiftStructsOptions.annotationName.get()
         override val exclude: List<String> = this@SwiftStructsOptions.exclude.get()
+    }
+}
+
+abstract class InterfaceDefaultsOptions {
+    @get:Input
+    abstract val enabled: Property<Boolean>
+
+    @get:Input
+    abstract val exclude: ListProperty<String>
+
+    init {
+        val defaults = object : InterfaceDefaultsSettings {}
+        enabled.convention(defaults.enabled)
+        exclude.convention(defaults.exclude)
+    }
+
+    internal fun toCore(): InterfaceDefaultsSettings = object : InterfaceDefaultsSettings {
+        override val enabled: Boolean = this@InterfaceDefaultsOptions.enabled.get()
+        override val exclude: List<String> = this@InterfaceDefaultsOptions.exclude.get()
     }
 }

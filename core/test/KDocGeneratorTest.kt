@@ -366,5 +366,6 @@ class KDocGeneratorTest {
         override val observables: ObservablesSettings = object : ObservablesSettings {}
         override val combine: CombineSettings = object : CombineSettings {}
         override val swiftStructs: SwiftStructsSettings = object : SwiftStructsSettings {}
+        override val interfaceDefaults: InterfaceDefaultsSettings = object : InterfaceDefaultsSettings {}
     }
 }

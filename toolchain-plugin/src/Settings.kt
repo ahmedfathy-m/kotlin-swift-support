@@ -101,6 +101,9 @@ interface Settings {
 
     /** Configuration for mirroring annotated Kotlin `data class`es as Swift value-type `struct`s. */
     val swiftStructs: SwiftStructsSettings
+
+    /** Opt-in: bridges Kotlin `interface` default methods via Swift mirror protocols (disabled by default). */
+    val interfaceDefaults: InterfaceDefaultsSettings
 }
 
 @Configurable
@@ -393,5 +396,21 @@ interface SwiftStructsSettings {
     val annotationName: String get() = "SwiftStruct"
 
     /** Simple names, relative qualified names, or fully-qualified names of annotated types to skip. */
+    val exclude: List<String> get() = emptyList()
+}
+
+@Configurable
+interface InterfaceDefaultsSettings {
+    /**
+     * Opt-in: mirrors public non-generic, non-sealed Kotlin `interface`s that declare at least one
+     * default method or default property accessor as a same-named pure-Swift `protocol Name: AnyObject`,
+     * hiding the Objective-C protocol as `__Name`. Abstract members stay required in Swift while Kotlin
+     * defaults are implemented in a Swift `extension` backed by a generated Kotlin `super<Name>` helper.
+     *
+     * Disabled by default.
+     */
+    val enabled: Boolean get() = false
+
+    /** Simple names, relative qualified names, or fully-qualified names of interfaces to skip. */
     val exclude: List<String> get() = emptyList()
 }

@@ -9,6 +9,7 @@ import com.fathy.kotlinswiftsupport.FlowsSettings
 import com.fathy.kotlinswiftsupport.FoundationSettings
 import com.fathy.kotlinswiftsupport.IdentifiableSettings
 import com.fathy.kotlinswiftsupport.ImmutableSettings
+import com.fathy.kotlinswiftsupport.InterfaceDefaultsSettings
 import com.fathy.kotlinswiftsupport.KDocSettings
 import com.fathy.kotlinswiftsupport.ObservablesSettings
 import com.fathy.kotlinswiftsupport.PrimitivesSettings
@@ -124,6 +125,10 @@ abstract class KotlinSwiftSupportExtension {
     @get:Nested
     abstract val swiftStructs: SwiftStructsOptions
 
+    /** Opt-in: bridges Kotlin `interface` default methods via Swift mirror protocols (disabled by default). */
+    @get:Nested
+    abstract val interfaceDefaults: InterfaceDefaultsOptions
+
     init {
         platformBitSize.convention(64)
         generateSwift.convention(true)
@@ -161,6 +166,8 @@ abstract class KotlinSwiftSupportExtension {
 
     fun swiftStructs(action: Action<in SwiftStructsOptions>) = action.execute(swiftStructs)
 
+    fun interfaceDefaults(action: Action<in InterfaceDefaultsOptions>) = action.execute(interfaceDefaults)
+
     /** Snapshot for `SwiftSupportPipeline`, writing to the given absolute paths. */
     internal fun toCore(outputDir: String, apiNotesPath: String): Settings {
         val options = this
@@ -187,6 +194,7 @@ abstract class KotlinSwiftSupportExtension {
             override val observables: ObservablesSettings = options.observables.toCore()
             override val combine: CombineSettings = options.combine.toCore()
             override val swiftStructs: SwiftStructsSettings = options.swiftStructs.toCore()
+            override val interfaceDefaults: InterfaceDefaultsSettings = options.interfaceDefaults.toCore()
         }
     }
 }

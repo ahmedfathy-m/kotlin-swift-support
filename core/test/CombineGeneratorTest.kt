@@ -110,5 +110,6 @@ class CombineGeneratorTest {
             override val enabled: Boolean = combine
         }
         override val swiftStructs: SwiftStructsSettings = object : SwiftStructsSettings {}
+        override val interfaceDefaults: InterfaceDefaultsSettings = object : InterfaceDefaultsSettings {}
     }
 }

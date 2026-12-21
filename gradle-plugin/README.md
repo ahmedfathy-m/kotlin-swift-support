@@ -17,6 +17,7 @@ kotlinSwiftSupport {
     sealedEnums { exclude.add("InternalState") }
     observables { baseClasses.add("androidx.lifecycle.ViewModel") }
     combine { enabled = true }
+    interfaceDefaults { enabled = true }
     resultsAndThrows {
         eitherTypes = listOf("arrow.core.Either")
         suspendEitherStyle = "typedThrows"

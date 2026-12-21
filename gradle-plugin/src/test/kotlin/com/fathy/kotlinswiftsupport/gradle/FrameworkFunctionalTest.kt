@@ -135,6 +135,89 @@ class FrameworkFunctionalTest {
         project.run("linkDebugFrameworkIosSimulatorArm64")
     }
 
+    @Test
+    fun `compiles Swift mirror protocols for interfaceDefaults and bridges conformers across boundaries`() {
+        project.file("src/commonMain/kotlin/AnalyticsDelegate.kt").writeText(
+            """
+            package com.example
+
+            interface AnalyticsDelegate {
+                val tag: String
+                val enabled: Boolean get() = true
+                fun onEvent(name: String)
+                fun onError(code: Long, message: String): String = "[${'$'}tag] ${'$'}code: ${'$'}message"
+                fun format(prefix: String): String = "${'$'}prefix:${'$'}{onError(42L, "ok")}"
+            }
+
+            class AnalyticsHub {
+                var delegate: AnalyticsDelegate? = null
+                fun runFormat(d: AnalyticsDelegate): String = d.format("KOTLIN")
+                fun isSame(a: AnalyticsDelegate, b: AnalyticsDelegate): Boolean = a === b
+            }
+
+            class ConsoleDelegate : AnalyticsDelegate {
+                override val tag: String = "KotlinConsole"
+                override fun onEvent(name: String) {}
+                override fun onError(code: Long, message: String): String = "KT:${'$'}code:${'$'}message"
+            }
+
+            fun defaultDelegate(): AnalyticsDelegate = ConsoleDelegate()
+            """.trimIndent(),
+        )
+        project.buildScript(
+            kotlin = """iosSimulatorArm64 { binaries.framework { baseName = "MySharedKit"; isStatic = true } }""",
+            swiftSupport = "interfaceDefaults { enabled = true }",
+        )
+
+        project.run("linkDebugFrameworkIosSimulatorArm64")
+
+        val framework = project.file("build/bin/iosSimulatorArm64/debugFramework/MySharedKit.framework")
+        val source = project.file("consumer/interface_defaults.swift")
+        source.writeText(
+            """
+            import MySharedKit
+
+            // Pure Swift class (not NSObject) implementing only the required abstract members.
+            final class MinimalDelegate: AnalyticsDelegate {
+                var tag: String { "SwiftApp" }
+                func onEvent(name: String) {}
+            }
+
+            // Pure Swift class overriding one Kotlin default method while keeping the others.
+            final class CustomErrorDelegate: AnalyticsDelegate {
+                var tag: String { "Custom" }
+                func onEvent(name: String) {}
+                func onError(code: Int, message: String) -> String { "OVERRIDE:\(code):\(message)" }
+            }
+
+            let minimal = MinimalDelegate()
+            let _: Bool = minimal.enabled
+            let _: String = minimal.format(prefix: "SWIFT")
+
+            let custom = CustomErrorDelegate()
+            let hub = AnalyticsHub()
+            hub.delegate = custom
+            let back: (any AnalyticsDelegate)? = hub.delegate
+            let _: Bool = (back === custom)
+            let _: String = hub.runFormat(d: custom)
+            let _: Bool = hub.isSame(a: custom, b: custom)
+
+            let ktDelegate: any AnalyticsDelegate = defaultDelegate()
+            let _: String = ktDelegate.format(prefix: "FROM_SWIFT")
+            let _: String = ConsoleDelegate().asAnalyticsDelegate().tag
+            """.trimIndent(),
+        )
+        val process = ProcessBuilder(
+            "xcrun", "--sdk", "iphonesimulator", "swiftc", source.path,
+            "-target", "arm64-apple-ios17.0-simulator",
+            "-F", framework.parentFile.path, "-framework", framework.nameWithoutExtension,
+            "-module-cache-path", project.file("consumer/module-cache").path,
+            "-o", project.file("consumer/interface_defaults_app").path,
+        ).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals(0, process.waitFor(), "interfaceDefaults Swift compile failed:\n$output")
+    }
+
     /** Links a Swift executable that uses the bridged API, so missing modules and missing symbols both fail. */
     private fun assertSwiftCompiles(
         framework: File,

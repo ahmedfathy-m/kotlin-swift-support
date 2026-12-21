@@ -158,10 +158,7 @@ git commit -m "Update kotlin-swift-support"
 - [`@Observable` classes → `@MainActor @Observable` Swift classes](Docs/observables.md)
 - [Combine `AnyPublisher` bridge *(opt-in)*](Docs/combine.md)
 - [`@SwiftStruct` data classes → Swift value-type `struct`s](Docs/swift-structs.md)
-
-## Roadmap
-
-- [Kotlin Interface Default Method Bridging *(on hold)*](Docs/roadmap/interface-default-methods.md)
+- [Kotlin interface default methods → Swift mirror protocols *(opt-in)*](Docs/interface-defaults.md)
 
 ## Build & Test
 

@@ -8,6 +8,7 @@ import com.fathy.kotlinswiftsupport.FlowsSettings as CoreFlowsSettings
 import com.fathy.kotlinswiftsupport.FoundationSettings as CoreFoundationSettings
 import com.fathy.kotlinswiftsupport.IdentifiableSettings as CoreIdentifiableSettings
 import com.fathy.kotlinswiftsupport.ImmutableSettings as CoreImmutableSettings
+import com.fathy.kotlinswiftsupport.InterfaceDefaultsSettings as CoreInterfaceDefaultsSettings
 import com.fathy.kotlinswiftsupport.KDocSettings as CoreKDocSettings
 import com.fathy.kotlinswiftsupport.ObservablesSettings as CoreObservablesSettings
 import com.fathy.kotlinswiftsupport.PrimitivesSettings as CorePrimitivesSettings
@@ -46,6 +47,7 @@ internal fun Settings.toCore(): CoreSettings = object : CoreSettings {
     override val observables: CoreObservablesSettings = this@toCore.observables.toCore()
     override val combine: CoreCombineSettings = this@toCore.combine.toCore()
     override val swiftStructs: CoreSwiftStructsSettings = this@toCore.swiftStructs.toCore()
+    override val interfaceDefaults: CoreInterfaceDefaultsSettings = this@toCore.interfaceDefaults.toCore()
 }
 
 private fun SealedEnumsSettings.toCore(): CoreSealedEnumsSettings = object : CoreSealedEnumsSettings {
@@ -141,5 +143,10 @@ private fun CombineSettings.toCore(): CoreCombineSettings = object : CoreCombine
 private fun SwiftStructsSettings.toCore(): CoreSwiftStructsSettings = object : CoreSwiftStructsSettings {
     override val enabled: Boolean = this@toCore.enabled
     override val annotationName: String = this@toCore.annotationName
+    override val exclude: List<String> = this@toCore.exclude
+}
+
+private fun InterfaceDefaultsSettings.toCore(): CoreInterfaceDefaultsSettings = object : CoreInterfaceDefaultsSettings {
+    override val enabled: Boolean = this@toCore.enabled
     override val exclude: List<String> = this@toCore.exclude
 }

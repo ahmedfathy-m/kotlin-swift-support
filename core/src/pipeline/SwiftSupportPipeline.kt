@@ -5,6 +5,7 @@ import com.fathy.kotlinswiftsupport.Settings
 import com.fathy.kotlinswiftsupport.model.CleanNamingScanResult
 import com.fathy.kotlinswiftsupport.model.IdentifiableValidationException
 import com.fathy.kotlinswiftsupport.model.ImmutableValidationException
+import com.fathy.kotlinswiftsupport.model.InterfaceDefaultsScanResult
 import com.fathy.kotlinswiftsupport.model.KDocIndex
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
 import com.fathy.kotlinswiftsupport.model.FlowOwner
@@ -26,6 +27,7 @@ import com.fathy.kotlinswiftsupport.parser.ConstructorCopyParser
 import com.fathy.kotlinswiftsupport.parser.FlowMemberParser
 import com.fathy.kotlinswiftsupport.parser.IdentifiableParser
 import com.fathy.kotlinswiftsupport.parser.ImmutableValidator
+import com.fathy.kotlinswiftsupport.parser.InterfaceDefaultsParser
 import com.fathy.kotlinswiftsupport.parser.KDocParser
 import com.fathy.kotlinswiftsupport.parser.KotlinEnumParser
 import com.fathy.kotlinswiftsupport.parser.ObservableParser
@@ -44,6 +46,7 @@ import com.fathy.kotlinswiftsupport.swift.FoundationConfig
 import com.fathy.kotlinswiftsupport.swift.FoundationTypeKind
 import com.fathy.kotlinswiftsupport.swift.GeneratedSwiftFile
 import com.fathy.kotlinswiftsupport.swift.IdentifiableGenerator
+import com.fathy.kotlinswiftsupport.swift.InterfaceDefaultsGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinEnumGenerator
 import com.fathy.kotlinswiftsupport.swift.CombineGenerator
 import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
@@ -113,6 +116,7 @@ class SwiftSupportPipeline(
     private val resultThrowsParser = ResultThrowsParser()
     private val observableParser = ObservableParser()
     private val swiftStructParser = SwiftStructParser()
+    private val interfaceDefaultsParser = InterfaceDefaultsParser()
 
     /**
      * @param moduleRootDir consumer module directory that relative paths in [Settings] resolve against.
@@ -327,20 +331,41 @@ class SwiftSupportPipeline(
         } else {
             emptyMap()
         }
-        val nonEnumBridgedKeys = swiftStructMap.keys + observableBridgedMap.keys
+        val interfaceDefaultsScan = if (settings.interfaceDefaults.enabled && settings.generateSwift) {
+            interfaceDefaultsParser.parseSources(
+                sources = scannedSources,
+                exclude = settings.interfaceDefaults.exclude.toSet(),
+                eitherTypeNames = settings.resultsAndThrows.eitherTypes.toSet(),
+            )
+        } else {
+            InterfaceDefaultsScanResult.EMPTY
+        }
+        val interfaceDefaultsSwiftNames = interfaceDefaultsScan.interfaces.associate { iface ->
+            iface.fqName to (customTypeNames[iface.fqName] ?: KotlinObjCNaming.exportedTypeName(iface.enclosingNames, iface.simpleName))
+        }
+        val interfaceDefaultsFqNames = interfaceDefaultsScan.interfaces.map { it.fqName }.toSet()
+        val interfaceDefaultsMap = if (settings.generateSwift) {
+            InterfaceDefaultsGenerator.buildInterfaceMirrorMap(interfaceDefaultsScan.interfaces, interfaceDefaultsSwiftNames)
+        } else {
+            emptyMap()
+        }
+
+        val nonEnumBridgedKeys = swiftStructMap.keys + observableBridgedMap.keys + interfaceDefaultsMap.keys
         val hiddenKotlinEnumMap: Map<String, String> = if (nonEnumBridgedKeys.isEmpty()) {
             kotlinEnumOnlyMap
         } else {
             BridgedKotlinTypeMap(
-                entries = kotlinEnumOnlyMap + swiftStructMap + observableBridgedMap,
+                entries = kotlinEnumOnlyMap + swiftStructMap + observableBridgedMap + interfaceDefaultsMap,
                 structKeys = nonEnumBridgedKeys,
                 observableDowncastHiddenTypes = observableDowncastHiddenTypes,
+                interfaceMirrorKeys = interfaceDefaultsMap.keys,
             )
         }
 
         val hiddenTypeFqNames = buildSet {
             addAll(observableSwiftNames.keys)
             addAll(swiftStructFqNames)
+            addAll(interfaceDefaultsFqNames)
             for (h in hiddenHierarchies) {
                 add(h.fqName)
                 for (sub in h.subtypes) add(sub.fqName)
@@ -352,7 +377,8 @@ class SwiftSupportPipeline(
         }
         val renamedTypeMap = cleanNamingResult.buildNonHiddenTypeRenameMap(hiddenTypeFqNames) +
             observableRenameMap(observableScan, observableSwiftNames) +
-            swiftStructMap.mapValues { (_, swiftName) -> SwiftStructGenerator.hiddenSwiftName(swiftName) }
+            swiftStructMap.mapValues { (_, swiftName) -> SwiftStructGenerator.hiddenSwiftName(swiftName) } +
+            interfaceDefaultsMap.mapValues { (_, swiftName) -> InterfaceDefaultsGenerator.hiddenSwiftName(swiftName) }
 
         // `kotlin.Result<T>`, `Either<E, T>`, and `@Throws` bridging. Scanned up front so the declarations
         // it bridges can be excluded from every other member / top-level generator (no double wrapping).
@@ -611,7 +637,7 @@ class SwiftSupportPipeline(
                     memberPropertyRenames = cleanNamingResult.memberPropertyRenames,
                     memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
                     valueClassMap = valueClassMap,
-                ).filter { it.fqName !in swiftStructFqNames }
+                ).filter { it.fqName !in swiftStructFqNames && it.fqName !in interfaceDefaultsFqNames }
                     .map { it.withoutClaimedMembers(resultThrowsClaims) }
             } else {
                 emptyList()
@@ -904,6 +930,53 @@ class SwiftSupportPipeline(
             generated += it
         }
 
+        val mirroredInterfacesForRuntime = interfaceDefaultsScan.interfaces.map { iface ->
+            val swiftName = interfaceDefaultsSwiftNames.getValue(iface.fqName)
+            swiftName to InterfaceDefaultsGenerator.hiddenSwiftName(swiftName)
+        }
+        if (interfaceDefaultsScan.interfaces.isNotEmpty()) {
+            val ifaceArtifacts = InterfaceDefaultsGenerator(
+                objcPrefix = objcPrefix,
+                bitSize = bitSize,
+                refinePrimitives = refinePrimitives,
+                foundationConfig = foundationConfig,
+                foundationExcludes = foundationExcludes,
+                stripDoPrefix = stripDoPrefix,
+                cleanNamingExcludes = cleanNamingExcludes,
+            ).generate(
+                scanResult = interfaceDefaultsScan,
+                swiftNames = interfaceDefaultsSwiftNames,
+                hierarchies = filteredHierarchies,
+                interfaceNames = parsedSealed.interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                renamedTypeMap = renamedTypeMap,
+                memberPropertyRenames = cleanNamingResult.memberPropertyRenames,
+                memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
+                valueClassMap = valueClassMap,
+                apiNotes = apiNotes,
+                usedFoundationTypes = usedFoundationTypes,
+                useKotlinxDatetimeInstant = useKotlinxDatetimeInstant,
+                kdoc = kdocIndex,
+            )
+            ifaceArtifacts.swiftFile?.let {
+                includeCastHelpers = true
+                generated += it
+            }
+            if (kotlinGeneratedDir != null) {
+                val ifaceBridgePath = kotlinGeneratedDir.resolve(ifaceArtifacts.kotlinBridgeFileName)
+                if (ifaceArtifacts.kotlinBridgeContent != null) {
+                    kotlinGeneratedDir.createDirectories()
+                    writeIfChanged(ifaceBridgePath, ifaceArtifacts.kotlinBridgeContent)
+                } else {
+                    ifaceBridgePath.deleteIfExists()
+                }
+            }
+        } else if (kotlinGeneratedDir != null && kotlinGeneratedDir.exists()) {
+            kotlinGeneratedDir.resolve(InterfaceDefaultsGenerator.KOTLIN_BRIDGE_FILE_NAME).deleteIfExists()
+        }
+
         if (kotlinGeneratedDir != null) {
             val foundationBridgePath = kotlinGeneratedDir.resolve(FoundationBridge.KOTLIN_BRIDGE_FILE_NAME)
             val foundationBridgeContent = if (foundationConfig.enabled && usedFoundationTypes.isNotEmpty()) {
@@ -958,6 +1031,7 @@ class SwiftSupportPipeline(
             hiddenSealedEnumMap = hiddenSealedEnumMap,
             hiddenKotlinEnumMap = hiddenKotlinEnumMap,
             valueClassMap = valueClassMap,
+            mirroredInterfaces = mirroredInterfacesForRuntime,
         )
         if (runtimeFile != null) {
             generated.add(0, runtimeFile)

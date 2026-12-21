@@ -12,10 +12,10 @@
     "semantic_hash": ""
   },
   "core/src/Settings.kt": {
-    "mtime": 1797695268.0645509,
-    "seen": 1797762933.4388108,
-    "ast_hash": "bd6e0d276178c4029ce194e764d044d1",
-    "semantic_hash": "bd6e0d276178c4029ce194e764d044d1"
+    "mtime": 1797855356.24032,
+    "seen": 1797855756.9991622,
+    "ast_hash": "3732d34aca2c43daf3b1aa85d5aae26a",
+    "semantic_hash": ""
   },
   "core/src/model/CleanNamingModel.kt": {
     "mtime": 1797853250.7690709,
@@ -90,10 +90,10 @@
     "semantic_hash": "94f63313b13fc2c10886f08c03da64ac"
   },
   "core/src/model/SwiftStructModel.kt": {
-    "mtime": 1797694933.9453666,
-    "seen": 1797762933.4388192,
-    "ast_hash": "d58dfb6f3166c7c6009b5e4bb96daad1",
-    "semantic_hash": "d58dfb6f3166c7c6009b5e4bb96daad1"
+    "mtime": 1797855573.50038,
+    "seen": 1797855756.9991722,
+    "ast_hash": "7656ff47ce3aba358cd7eae2d8e075c9",
+    "semantic_hash": ""
   },
   "core/src/model/ValueClassModel.kt": {
     "mtime": 1797694933.9454572,
@@ -138,9 +138,9 @@
     "semantic_hash": ""
   },
   "core/src/parser/KotlinDeclarationScanner.kt": {
-    "mtime": 1797853250.8207753,
-    "seen": 1797853861.0541499,
-    "ast_hash": "c252d86e8f5925afbfe2c96e635eb602",
+    "mtime": 1797855719.9383695,
+    "seen": 1797855756.999178,
+    "ast_hash": "80d36b08fecdff8edb16f1603f553a44",
     "semantic_hash": ""
   },
   "core/src/parser/KotlinEnumParser.kt": {
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "core/src/pipeline/SwiftSupportPipeline.kt": {
-    "mtime": 1797853250.8270745,
-    "seen": 1797853861.054156,
-    "ast_hash": "34745873c51a73a8005332d00523155b",
+    "mtime": 1797855573.5805411,
+    "seen": 1797855756.999184,
+    "ast_hash": "3d9c8084d2cc4c9eb0673a7c41680f0b",
     "semantic_hash": ""
   },
   "core/src/swift/ApiNotesGenerator.kt": {
@@ -258,10 +258,10 @@
     "semantic_hash": "e49f7e7b20986c6f6b85599ba57a2b22"
   },
   "core/src/swift/KotlinObjCNaming.kt": {
-    "mtime": 1797694933.9494386,
-    "seen": 1797762933.438833,
-    "ast_hash": "a158ed32b68fbf2e13164b9a3f0113dc",
-    "semantic_hash": "a158ed32b68fbf2e13164b9a3f0113dc"
+    "mtime": 1797855573.5219827,
+    "seen": 1797855756.99919,
+    "ast_hash": "81f27d755705291efdbce161ce5853ce",
+    "semantic_hash": ""
   },
   "core/src/swift/ObservableGenerator.kt": {
     "mtime": 1797853250.8124928,
@@ -306,16 +306,16 @@
     "semantic_hash": "d2ef3c5814562d43769a81e1e2475ed6"
   },
   "core/src/swift/SwiftSupportRuntimeGenerator.kt": {
-    "mtime": 1797694933.950478,
-    "seen": 1797762933.438837,
-    "ast_hash": "6a4b0c5c8bb2e952768fcecfd8a0bc3b",
-    "semantic_hash": "6a4b0c5c8bb2e952768fcecfd8a0bc3b"
+    "mtime": 1797855573.5673697,
+    "seen": 1797855756.9991941,
+    "ast_hash": "c17370d5aee1057f0d5231d65f63244a",
+    "semantic_hash": ""
   },
   "core/src/swift/SwiftValueBridge.kt": {
-    "mtime": 1797694933.950607,
-    "seen": 1797762933.438837,
-    "ast_hash": "f4aaa9855df120ed024c52c20e5d0f1c",
-    "semantic_hash": "f4aaa9855df120ed024c52c20e5d0f1c"
+    "mtime": 1797855573.5358617,
+    "seen": 1797855756.9991949,
+    "ast_hash": "bcd9b5843add906ae21844e8910774e8",
+    "semantic_hash": ""
   },
   "core/src/swift/TopLevelGenerator.kt": {
     "mtime": 1797853250.7971337,
@@ -330,22 +330,22 @@
     "semantic_hash": "c8e2afdeebe3b139e3220dd00323ccf3"
   },
   "core/test/CleanNamingGeneratorTest.kt": {
-    "mtime": 1797853333.2571466,
-    "seen": 1797853861.054168,
-    "ast_hash": "582041d485fc25d7f7d326310233a0bc",
+    "mtime": 1797855388.820192,
+    "seen": 1797855756.9991958,
+    "ast_hash": "d3995684f72356e85c97b4a1399ffdcd",
     "semantic_hash": ""
   },
   "core/test/CombineGeneratorTest.kt": {
-    "mtime": 1797694933.9513109,
-    "seen": 1797762933.438839,
-    "ast_hash": "7be4d5edfd08a60e7d5131264fb694d3",
-    "semantic_hash": "7be4d5edfd08a60e7d5131264fb694d3"
+    "mtime": 1797855388.832235,
+    "seen": 1797855756.999197,
+    "ast_hash": "28129392b880e26cb5e3e5d1a83d6ba0",
+    "semantic_hash": ""
   },
   "core/test/DefaultsAndCopyGeneratorTest.kt": {
-    "mtime": 1797694933.951421,
-    "seen": 1797762933.438839,
-    "ast_hash": "520f243a66a41816f3954afea58c7acb",
-    "semantic_hash": "520f243a66a41816f3954afea58c7acb"
+    "mtime": 1797855388.8408144,
+    "seen": 1797855756.999198,
+    "ast_hash": "cb105ec1eb58ea1488c929542892d25c",
+    "semantic_hash": ""
   },
   "core/test/FlowGeneratorTest.kt": {
     "mtime": 1797694933.95159,
@@ -354,39 +354,39 @@
     "semantic_hash": "0a4e255bde5df1d009954fc1fc6217d8"
   },
   "core/test/FoundationBridgeGeneratorTest.kt": {
-    "mtime": 1797694933.9516916,
-    "seen": 1797762933.4388402,
-    "ast_hash": "fe2c76fbbc4bdbf8b14c0ea92dd7acd9",
-    "semantic_hash": "fe2c76fbbc4bdbf8b14c0ea92dd7acd9"
+    "mtime": 1797855388.8493688,
+    "seen": 1797855756.999199,
+    "ast_hash": "70b4f4f06c30ccfdb9ce027391c31a42",
+    "semantic_hash": ""
   },
   "core/test/IdentifiableGeneratorTest.kt": {
-    "mtime": 1797694933.9517925,
-    "seen": 1797762933.438841,
-    "ast_hash": "c99ee08f00422a1e1bb1a9cb7e0c2439",
-    "semantic_hash": "c99ee08f00422a1e1bb1a9cb7e0c2439"
+    "mtime": 1797855388.8611763,
+    "seen": 1797855756.999199,
+    "ast_hash": "a571b09c2f603776152087d4ac3338bd",
+    "semantic_hash": ""
   },
   "core/test/ImmutableValidatorTest.kt": {
-    "mtime": 1797694933.951916,
-    "seen": 1797762933.438841,
-    "ast_hash": "8b3a09242439e5cea6bb7dca96a0eb2e",
-    "semantic_hash": "8b3a09242439e5cea6bb7dca96a0eb2e"
+    "mtime": 1797855388.869326,
+    "seen": 1797855756.9992,
+    "ast_hash": "e24f6394eb2d3c5429af2f6435f5bb11",
+    "semantic_hash": ""
   },
   "core/test/KDocGeneratorTest.kt": {
-    "mtime": 1797694933.9520214,
-    "seen": 1797762933.438842,
-    "ast_hash": "41cee7b3b187b3a5087956a1cf4cc44f",
-    "semantic_hash": "41cee7b3b187b3a5087956a1cf4cc44f"
+    "mtime": 1797855388.876667,
+    "seen": 1797855756.999201,
+    "ast_hash": "92605ab254574ba03a102f133237d0b9",
+    "semantic_hash": ""
   },
   "core/test/KotlinEnumGeneratorTest.kt": {
-    "mtime": 1797694933.9521203,
-    "seen": 1797762933.438842,
-    "ast_hash": "0012f0f0a3e813ac5aebc845709139fa",
-    "semantic_hash": "0012f0f0a3e813ac5aebc845709139fa"
+    "mtime": 1797855388.8871164,
+    "seen": 1797855756.999202,
+    "ast_hash": "f2d015c8d5bccc38a62b2e051f3bdb3a",
+    "semantic_hash": ""
   },
   "core/test/ObservableGeneratorTest.kt": {
-    "mtime": 1797853333.2654347,
-    "seen": 1797853861.054173,
-    "ast_hash": "3cd8de22194afa771b48473abd22a146",
+    "mtime": 1797855388.899736,
+    "seen": 1797855756.999202,
+    "ast_hash": "45b9194612beb46d35a926e0a90c2522",
     "semantic_hash": ""
   },
   "core/test/PrimitiveRefinementTest.kt": {
@@ -396,16 +396,16 @@
     "semantic_hash": "83b79cf141e5f7aae01d2ae4fed8d353"
   },
   "core/test/ResultThrowsGeneratorTest.kt": {
-    "mtime": 1797694933.9524522,
-    "seen": 1797762933.438844,
-    "ast_hash": "504fd8ce107c24d76458509dee0e2a2c",
-    "semantic_hash": "504fd8ce107c24d76458509dee0e2a2c"
+    "mtime": 1797855388.9082835,
+    "seen": 1797855756.999203,
+    "ast_hash": "cc2017d3841ee41a80a4f25dcbc2cfa3",
+    "semantic_hash": ""
   },
   "core/test/SealedEnumGeneratorTest.kt": {
-    "mtime": 1797694933.9525633,
-    "seen": 1797762933.438844,
-    "ast_hash": "2ac7d4c7c0cdfbdc25c5d3b21369b7e3",
-    "semantic_hash": "2ac7d4c7c0cdfbdc25c5d3b21369b7e3"
+    "mtime": 1797855388.9162848,
+    "seen": 1797855756.9992042,
+    "ast_hash": "983a074b569ed4986ba3f081bee5d9b0",
+    "semantic_hash": ""
   },
   "core/test/SealedTypeParserTest.kt": {
     "mtime": 1797694933.952677,
@@ -414,28 +414,28 @@
     "semantic_hash": "68ca54db005fc7b69ec51e47c9509c4d"
   },
   "core/test/SuspendFunctionGeneratorTest.kt": {
-    "mtime": 1797694933.9527943,
-    "seen": 1797762933.438845,
-    "ast_hash": "75fa0fdb40ea56079f5c5eb74085d0cf",
-    "semantic_hash": "75fa0fdb40ea56079f5c5eb74085d0cf"
+    "mtime": 1797855388.926939,
+    "seen": 1797855756.999205,
+    "ast_hash": "6ae230b800348dfdd64bc72a65932cff",
+    "semantic_hash": ""
   },
   "core/test/SwiftStructGeneratorTest.kt": {
-    "mtime": 1797694933.9529133,
-    "seen": 1797762933.4388459,
-    "ast_hash": "f0dfa2d65d60ba01c812b797831312c5",
-    "semantic_hash": "f0dfa2d65d60ba01c812b797831312c5"
+    "mtime": 1797855388.9382946,
+    "seen": 1797855756.999205,
+    "ast_hash": "04d780432b3859d7b8fec6f4270dc197",
+    "semantic_hash": ""
   },
   "core/test/SwiftSupportPipelineTest.kt": {
-    "mtime": 1797853333.272298,
-    "seen": 1797853861.054177,
-    "ast_hash": "15482ddcdb1ee6bcb9e362a4bf6ec96f",
+    "mtime": 1797855388.946774,
+    "seen": 1797855756.9992058,
+    "ast_hash": "d35a85ede62b30fad6293c0683b3f1f3",
     "semantic_hash": ""
   },
   "core/test/ValueClassGeneratorTest.kt": {
-    "mtime": 1797694933.9531388,
-    "seen": 1797762933.438848,
-    "ast_hash": "a0fa6289f8a24cea1a185413384149a4",
-    "semantic_hash": "a0fa6289f8a24cea1a185413384149a4"
+    "mtime": 1797855388.9556062,
+    "seen": 1797855756.9992058,
+    "ast_hash": "3147aa7ea1cffb848c9c7f0ddae413a4",
+    "semantic_hash": ""
   },
   "gradle-plugin/build.gradle.kts": {
     "mtime": 1797694933.954046,
@@ -456,10 +456,10 @@
     "semantic_hash": "bae6506546f571f3fad40ecef529af1b"
   },
   "gradle-plugin/src/main/kotlin/com/fathy/kotlinswiftsupport/gradle/FeatureOptions.kt": {
-    "mtime": 1797695268.0652435,
-    "seen": 1797762933.438852,
-    "ast_hash": "dbebe321d2ea9d19267d7c3628f00705",
-    "semantic_hash": "dbebe321d2ea9d19267d7c3628f00705"
+    "mtime": 1797855356.279336,
+    "seen": 1797855756.999209,
+    "ast_hash": "eb2973086c2aa3987033749e6bbbc4c8",
+    "semantic_hash": ""
   },
   "gradle-plugin/src/main/kotlin/com/fathy/kotlinswiftsupport/gradle/FrameworkOverlay.kt": {
     "mtime": 1797853296.573738,
@@ -474,10 +474,10 @@
     "semantic_hash": ""
   },
   "gradle-plugin/src/main/kotlin/com/fathy/kotlinswiftsupport/gradle/KotlinSwiftSupportExtension.kt": {
-    "mtime": 1797694933.9562874,
-    "seen": 1797762933.438853,
-    "ast_hash": "b0cc7ee8d2c05a10d58f00ff242232e9",
-    "semantic_hash": "b0cc7ee8d2c05a10d58f00ff242232e9"
+    "mtime": 1797855356.2714608,
+    "seen": 1797855756.999211,
+    "ast_hash": "394da9fc3c56d3b787f5c4bfc5dc56d8",
+    "semantic_hash": ""
   },
   "gradle-plugin/src/main/kotlin/com/fathy/kotlinswiftsupport/gradle/KotlinSwiftSupportPlugin.kt": {
     "mtime": 1797853296.563754,
@@ -486,9 +486,9 @@
     "semantic_hash": ""
   },
   "gradle-plugin/src/test/kotlin/com/fathy/kotlinswiftsupport/gradle/FrameworkFunctionalTest.kt": {
-    "mtime": 1797853352.7074754,
-    "seen": 1797853861.0541818,
-    "ast_hash": "49b02ec8c7b2cac9251fca9f647e4323",
+    "mtime": 1797855633.1070132,
+    "seen": 1797855756.999212,
+    "ast_hash": "d727a33fc57261d85b0a97d0475284fb",
     "semantic_hash": ""
   },
   "gradle-plugin/src/test/kotlin/com/fathy/kotlinswiftsupport/gradle/FrameworkNamingTest.kt": {
@@ -540,16 +540,16 @@
     "semantic_hash": "f5986935fa50b72bc1030e96299623a2"
   },
   "toolchain-plugin/src/Settings.kt": {
-    "mtime": 1797695268.064742,
-    "seen": 1797762933.4388769,
-    "ast_hash": "b4f95541b6452903b17bf54f93e383d7",
-    "semantic_hash": "b4f95541b6452903b17bf54f93e383d7"
+    "mtime": 1797855356.250888,
+    "seen": 1797855756.999218,
+    "ast_hash": "5bfe33d8cb47f41a3edbc23e66b927ee",
+    "semantic_hash": ""
   },
   "toolchain-plugin/src/SettingsAdapter.kt": {
-    "mtime": 1797695268.0649676,
-    "seen": 1797762933.4388769,
-    "ast_hash": "be98f8700a31544f72448aff143aebcc",
-    "semantic_hash": "be98f8700a31544f72448aff143aebcc"
+    "mtime": 1797855356.259416,
+    "seen": 1797855756.999219,
+    "ast_hash": "aafe31cf24b6e042702b6c442e89b31a",
+    "semantic_hash": ""
   },
   "toolchain-plugin/src/tasks/GenerateSwiftSupport.kt": {
     "mtime": 1797694933.9589994,
@@ -635,12 +635,6 @@
     "ast_hash": "e9277bf1d994cb1ee884a2b3cfcfa244",
     "semantic_hash": "e9277bf1d994cb1ee884a2b3cfcfa244"
   },
-  "Docs/roadmap/interface-default-methods.md": {
-    "mtime": 1797282384.8850167,
-    "seen": 1797762933.4388852,
-    "ast_hash": "52c7392962c35b67d2e2abd722d6514a",
-    "semantic_hash": "52c7392962c35b67d2e2abd722d6514a"
-  },
   "Docs/sealed-enums.md": {
     "mtime": 1797772670.7680285,
     "seen": 1797853861.054199,
@@ -666,22 +660,22 @@
     "semantic_hash": "cef2a251b13aceb9a061e5ced4c44b0e"
   },
   "README.md": {
-    "mtime": 1797852354.573462,
-    "seen": 1797853861.0542011,
-    "ast_hash": "c991f4382e2a6ad4208a92ddd39e2ea0",
+    "mtime": 1797855633.145156,
+    "seen": 1797855756.9992352,
+    "ast_hash": "324c06052d770c351724f6e782cd04b3",
     "semantic_hash": ""
   },
   "gradle-plugin/README.md": {
-    "mtime": 1797695317.1052468,
-    "seen": 1797762933.4388878,
-    "ast_hash": "021cfb80b7d37dcd0faf333fcd36e443",
-    "semantic_hash": "021cfb80b7d37dcd0faf333fcd36e443"
+    "mtime": 1797855633.1862805,
+    "seen": 1797855756.999236,
+    "ast_hash": "e9293dd488afae78a53f28229853762f",
+    "semantic_hash": ""
   },
   "toolchain-plugin/README.md": {
-    "mtime": 1797695317.105045,
-    "seen": 1797762933.4388878,
-    "ast_hash": "0ac13e680cd4dd60787e442295aa31e2",
-    "semantic_hash": "0ac13e680cd4dd60787e442295aa31e2"
+    "mtime": 1797855633.167837,
+    "seen": 1797855756.999237,
+    "ast_hash": "3837b563477dee9dacb2105118aadf97",
+    "semantic_hash": ""
   },
   "gradle-plugin/src/test/kotlin/com/fathy/kotlinswiftsupport/gradle/FrameworkOverlayTest.kt": {
     "mtime": 1797853344.3183722,
@@ -690,9 +684,57 @@
     "semantic_hash": ""
   },
   "CLAUDE.md": {
-    "mtime": 1797762802.6997359,
-    "seen": 1797853861.054191,
-    "ast_hash": "83002ea5db332b40a385c8bc35c52169",
+    "mtime": 1797854015.708698,
+    "seen": 1797855756.999222,
+    "ast_hash": "6ed00f4c8663cf94153f212ddd8117c0",
+    "semantic_hash": ""
+  },
+  "core/src/model/InterfaceDefaultsModel.kt": {
+    "mtime": 1797855504.720284,
+    "seen": 1797855756.999167,
+    "ast_hash": "869287efc12122d974d4b611d567899c",
+    "semantic_hash": ""
+  },
+  "core/src/parser/InterfaceDefaultsParser.kt": {
+    "mtime": 1797855719.9745896,
+    "seen": 1797855756.999177,
+    "ast_hash": "ab29042454aaf2bced7c40904c63ee14",
+    "semantic_hash": ""
+  },
+  "core/src/swift/InterfaceDefaultsGenerator.kt": {
+    "mtime": 1797855573.5497336,
+    "seen": 1797855756.999189,
+    "ast_hash": "bf85850e82aadfffc49d3ec126f20a9b",
+    "semantic_hash": ""
+  },
+  "core/test/InterfaceDefaultsGeneratorTest.kt": {
+    "mtime": 1797855633.0881166,
+    "seen": 1797855756.999201,
+    "ast_hash": "08c6cc73e8221af38422899364430ab4",
+    "semantic_hash": ""
+  },
+  ".github/copilot-instructions.md": {
+    "mtime": 1797854005.5522554,
+    "seen": 1797855756.999221,
+    "ast_hash": "2aefba4f26dbd24f88a75ed745fb68c7",
+    "semantic_hash": ""
+  },
+  "AGENTS.md": {
+    "mtime": 1797854005.5743012,
+    "seen": 1797855756.999221,
+    "ast_hash": "77503c1f2796304d26343aef390ad7dc",
+    "semantic_hash": ""
+  },
+  "Docs/interface-defaults.md": {
+    "mtime": 1797855633.1239097,
+    "seen": 1797855756.9992268,
+    "ast_hash": "9075c277db305ed89973f311809ca952",
+    "semantic_hash": ""
+  },
+  "GEMINI.md": {
+    "mtime": 1797854005.5240936,
+    "seen": 1797855756.999234,
+    "ast_hash": "6ed00f4c8663cf94153f212ddd8117c0",
     "semantic_hash": ""
   }
 }

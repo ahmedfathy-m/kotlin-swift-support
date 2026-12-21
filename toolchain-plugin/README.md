@@ -333,6 +333,9 @@ plugins:
       enabled: true
       annotationName: SwiftStruct    # simple or fully-qualified; Codable is per type: @SwiftStruct(codable = true)
       exclude: []
+    interfaceDefaults:
+      enabled: false                 # opt-in: Kotlin interface default methods -> Swift mirror protocols
+      exclude: []
 ```
 
 ## Framework Injection (Read-Only Swift Overlay)

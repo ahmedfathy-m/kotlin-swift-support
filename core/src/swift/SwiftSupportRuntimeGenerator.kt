@@ -18,6 +18,7 @@ class SwiftSupportRuntimeGenerator {
         hiddenSealedEnumMap: Map<String, String> = emptyMap(),
         hiddenKotlinEnumMap: Map<String, String> = emptyMap(),
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
+        mirroredInterfaces: List<Pair<String, String>> = emptyList(),
     ): GeneratedSwiftFile? {
         if (!includeSealedProtocol && !includeCastHelpers && !includeEnumProtocol && !includeStructProtocol && !includeObservableProtocol) return null
 
@@ -205,6 +206,12 @@ class SwiftSupportRuntimeGenerator {
                     appendLine("        return _openObservableFromKotlin(observableType, value: value) as! T")
                     appendLine("    }")
                 }
+                for ((swiftName, hiddenName) in mirroredInterfaces) {
+                    val bridge = InterfaceDefaultsGenerator.bridgeEnumName(swiftName)
+                    appendLine("    if T.self == (any $swiftName).self, let raw = value as? any $hiddenName {")
+                    appendLine("        return $bridge.fromKotlin(raw) as! T")
+                    appendLine("    }")
+                }
                 appendLine("    if T.self == Void.self, value is KotlinUnit {")
                 appendLine("        return () as! T")
                 appendLine("    }")
@@ -261,6 +268,12 @@ class SwiftSupportRuntimeGenerator {
                 if (includeObservableProtocol) {
                     appendLine("    if let observableType = T.self as? any _KotlinBridgedObservable.Type {")
                     appendLine("        return _openObservableFromKotlin(observableType, value: value) as? T")
+                    appendLine("    }")
+                }
+                for ((swiftName, hiddenName) in mirroredInterfaces) {
+                    val bridge = InterfaceDefaultsGenerator.bridgeEnumName(swiftName)
+                    appendLine("    if T.self == (any $swiftName).self, let raw = value as? any $hiddenName {")
+                    appendLine("        return $bridge.fromKotlin(raw) as? T")
                     appendLine("    }")
                 }
                 appendLine("    if T.self == Void.self {")
@@ -363,6 +376,12 @@ class SwiftSupportRuntimeGenerator {
                 if (includeObservableProtocol) {
                     appendLine("    if let bridgedObservable = value as? any _KotlinBridgedObservable {")
                     appendLine("        return bridgedObservable.kotlinValue")
+                    appendLine("    }")
+                }
+                for ((swiftName, _) in mirroredInterfaces) {
+                    val bridge = InterfaceDefaultsGenerator.bridgeEnumName(swiftName)
+                    appendLine("    if let bridgedInterface = value as? any $swiftName {")
+                    appendLine("        return $bridge.toKotlin(bridgedInterface)")
                     appendLine("    }")
                 }
                 appendLine("    if value is Void {")
