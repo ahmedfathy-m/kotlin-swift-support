@@ -182,8 +182,9 @@ internal class TopLevelGenerator(
         val emitted = mutableSetOf<Pair<String, String>>()
         return files.associateWith { file ->
             file.extensionProperties.mapNotNull { prop ->
-                val hierarchy = resolveReceiver(prop, file.packageName, hierarchies)
-                    ?.takeIf { it.isSwiftEnumRepresentable } ?: return@mapNotNull null
+                val hierarchy = resolveReceiver(prop, file.packageName, file.wildcardImports, hierarchies)
+                    ?.takeIf { it.isSwiftEnumRepresentable && SealedEnumGenerator.canConformToSealed(it) }
+                    ?: return@mapNotNull null
                 val enumName = hiddenSealedEnumMap[hierarchy.fqName] ?: return@mapNotNull null
                 val reservedNames = hierarchy.subtypes.map { KotlinObjCNaming.toSwiftCaseName(it.simpleName) } + "sealedValue"
                 val swiftName = KotlinObjCNaming.escapeSwiftIdentifier(prop.name)
@@ -196,13 +197,13 @@ internal class TopLevelGenerator(
     private fun resolveReceiver(
         prop: ExtensionPropertyDecl,
         packageName: String,
+        wildcardImports: Set<String>,
         hierarchies: List<SealedHierarchy>,
     ): SealedHierarchy? {
         prop.importedReceiverFqName?.let { fqName -> return hierarchies.firstOrNull { it.fqName == fqName } }
         val samePackage = if (packageName.isEmpty()) prop.receiverName else "$packageName.${prop.receiverName}"
         return hierarchies.firstOrNull { it.fqName == samePackage || it.fqName == prop.receiverName }
-            // Wildcard import.
-            ?: hierarchies.singleOrNull { it.relativeQualifiedName == prop.receiverName }
+            ?: hierarchies.singleOrNull { it.relativeQualifiedName == prop.receiverName && it.packageName in wildcardImports }
     }
 
     private fun StringBuilder.appendExtensionProperty(

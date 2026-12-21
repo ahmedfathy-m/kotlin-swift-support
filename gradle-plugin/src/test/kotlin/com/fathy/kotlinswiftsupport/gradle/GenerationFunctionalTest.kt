@@ -71,9 +71,49 @@ class GenerationFunctionalTest {
     fun `common code compiles against the generated annotations without iOS targets`() {
         project.buildScript(kotlin = "jvm()", swiftSupport = "generateSwift = false")
 
-        project.run("compileKotlinJvm", "generateSwiftSupport")
+        project.run("compileKotlinJvm")
 
         assertTrue(project.generated("swift").listFiles().isNullOrEmpty())
+    }
+
+    @Test
+    fun `validates annotations during JVM compilation in validation-only mode`() {
+        project.buildScript(kotlin = "jvm()", swiftSupport = "generateSwift = false")
+        project.file("src/commonMain/kotlin/BadImmutable.kt").writeText(
+            """
+            package com.example
+            annotation class Immutable
+            @Immutable
+            class MutableHolder(var value: Int)
+            """.trimIndent(),
+        )
+
+        val result = project.runAndFail("compileKotlinJvm")
+
+        assertContains(result.output, "MutableHolder")
+    }
+
+    @Test
+    fun `changing unrelated Swift options does not rerun annotation generation`() {
+        project.buildScript(kotlin = IOS_FRAMEWORKS)
+        assertEquals(TaskOutcome.SUCCESS, project.run("generateSwiftSupportAnnotations").task(":generateSwiftSupportAnnotations")?.outcome)
+
+        project.buildScript(kotlin = IOS_FRAMEWORKS, swiftSupport = "kdoc { enabled = false }\ncombine { enabled = true }")
+        assertEquals(TaskOutcome.UP_TO_DATE, project.run("generateSwiftSupportAnnotations").task(":generateSwiftSupportAnnotations")?.outcome)
+    }
+
+    @Test
+    fun `validation-only mode allows projects with multiple iOS frameworks`() {
+        project.buildScript(
+            kotlin = """
+                jvm()
+                iosArm64 { binaries.framework { baseName = "One" } }
+                iosSimulatorArm64 { binaries.framework { baseName = "Two" } }
+            """,
+            swiftSupport = "generateSwift = false",
+        )
+
+        project.run("compileKotlinJvm")
     }
 
     @Test

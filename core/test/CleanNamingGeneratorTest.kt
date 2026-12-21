@@ -115,6 +115,7 @@ class CleanNamingGeneratorTest {
             val LoadingState<*>?.isMissing: Boolean get() = this == null
             val LoadingState<String>.isBlank: Boolean get() = true
             val <T : Any> LoadingState<T>.isBounded: Boolean get() = true
+            val <T> LoadingState<T>.isWhereBounded: Boolean where T : Comparable<T> get() = true
             val <T> LoadingState<T>.valueOrNull: T? get() = null
             val LoadingState.Failure.isEmpty: Boolean get() = message.isEmpty()
             val LoadingState<*>.inferred get() = true
@@ -134,6 +135,39 @@ class CleanNamingGeneratorTest {
             val String.isURL: Boolean get() = true
 
             fun retryLimit(): Long = 3L
+            """.trimIndent(),
+        )
+        srcDir.resolve("WildcardSupport.kt").writeText(
+            """
+            package com.example.wildcard
+
+            import com.example.base.*
+
+            val AppError.isWildcardReachable: Boolean get() = true
+            """.trimIndent(),
+        )
+        srcDir.resolve("UnrelatedAppError.kt").writeText(
+            """
+            package com.other.unrelated
+
+            class AppError
+
+            val AppError.isUnrelated: Boolean get() = true
+            """.trimIndent(),
+        )
+        srcDir.resolve("OpaqueError.kt").writeText(
+            """
+            package com.example.base
+
+            import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
+
+            @SwiftEnumRepresentable
+            sealed class OpaqueError {
+                data object Network : OpaqueError()
+                class Secret(private val token: String) : OpaqueError()
+            }
+
+            val OpaqueError.isOpaque: Boolean get() = true
             """.trimIndent(),
         )
         srcDir.resolve("AppError.kt").writeText(
@@ -164,11 +198,17 @@ class CleanNamingGeneratorTest {
         assertContains(swift, "    var attempts: Int {\n        Int(LoadingStateKt.attempts(sealedValue))\n    }")
         assertFalse(apiNotes.contains("__LoadingStateKt"))
 
-        // Class receiver: an Objective-C category property.
+        // Class receiver: an Objective-C category property (explicit import and wildcard import).
         assertContains(swift, "public extension AppError {\n    var isRetryable: Bool {\n        sealedValue.isRetryable\n    }\n}")
+        assertContains(swift, "public extension AppError {\n    var isWildcardReachable: Bool {\n        sealedValue.isWildcardReachable\n    }\n}")
         assertContains(swift, "public func retryLimit() -> Int {")
 
-        for (name in listOf("idle", "isMissing", "isBlank", "isBounded", "valueOrNull", "isEmpty", "inferred", "secret", "flag", "isURL")) {
+        for (
+            name in listOf(
+                "idle", "isMissing", "isBlank", "isBounded", "isWhereBounded", "valueOrNull",
+                "isEmpty", "inferred", "secret", "flag", "isURL", "isUnrelated", "isOpaque",
+            )
+        ) {
             assertFalse(swift.contains("var $name"), "$name must not be bridged")
         }
     }

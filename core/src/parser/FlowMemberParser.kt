@@ -21,6 +21,7 @@ private data class RawFlowClassDecl(
     val supertypes: List<KotlinTypeRef>,
     val declaredFlowMembers: List<FlowMember>,
     val imports: Map<String, String>,
+    val wildcardImports: Set<String> = emptySet(),
 ) {
     val relativeQualifiedName: String
         get() = (enclosingNames + simpleName).joinToString(".")
@@ -114,6 +115,8 @@ class FlowMemberParser {
             val candidate = if (rest.isEmpty()) imported else "$imported.$rest"
             byFqName[candidate]?.let { return it }
         }
+        val wildcardMatches = decl.wildcardImports.mapNotNull { pkg -> byFqName["$pkg.$rawName"] }
+        if (wildcardMatches.size == 1) return wildcardMatches.single()
         return null
     }
 
@@ -145,6 +148,7 @@ private class SingleFileFlowParser(private val tokens: List<Token>) {
     private var idx = 0
     private var packageName = ""
     private val imports = mutableMapOf<String, String>()
+    private val wildcardImports = mutableSetOf<String>()
     private val declarations = mutableListOf<RawFlowClassDecl>()
 
     fun parseFile(): List<RawFlowClassDecl> {
@@ -189,9 +193,13 @@ private class SingleFileFlowParser(private val tokens: List<Token>) {
             advance()
         }
         if (current().kind == TokenKind.SEMICOLON) advance()
-        if (parts.isNotEmpty() && parts.last() != "*") {
-            val fq = parts.joinToString(".")
-            imports[alias ?: parts.last()] = fq
+        if (parts.isNotEmpty()) {
+            if (parts.last() == "*") {
+                wildcardImports += parts.dropLast(1).joinToString(".")
+            } else {
+                val fq = parts.joinToString(".")
+                imports[alias ?: parts.last()] = fq
+            }
         }
     }
 
@@ -321,6 +329,7 @@ private class SingleFileFlowParser(private val tokens: List<Token>) {
             supertypes = supertypes,
             declaredFlowMembers = flowMembers,
             imports = imports.toMap(),
+            wildcardImports = wildcardImports.toSet(),
         )
     }
 

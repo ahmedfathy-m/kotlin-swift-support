@@ -72,6 +72,11 @@ internal fun configureFrameworkTasks(
         task.doFirst(DetachOverlays())
         task.doLast(AttachOverlaysToXCFramework())
     }
+    project.tasks.matching {
+        it.name == "embedAndSignAppleFrameworkForXcode" || it.name == "syncFramework"
+    }.configureEach { task ->
+        task.usesService(frameworkLock)
+    }
 }
 
 internal abstract class FrameworkLock : BuildService<BuildServiceParameters.None>
@@ -93,10 +98,13 @@ internal abstract class PrepareFramework : Action<Task> {
 
     override fun execute(task: Task) {
         task as KotlinNativeLink
+        if (task.frameworkName != frameworkName.get()) return
         val framework = task.outputFile.get()
         framework.overlayModule.deleteRecursively()
         framework.overlayApiNotes.delete()
-        if (!enabled.get() || task.frameworkName != frameworkName.get() || task.isStaticFramework) return
+        framework.listFiles { _, name -> name.startsWith(".kotlin-swift-support-") && name.endsWith(".sha256") }
+            ?.forEach { it.delete() }
+        if (!enabled.get() || task.isStaticFramework) return
         throw GradleException(
             "kotlin-swift-support can only add Swift support to static frameworks, but ${task.frameworkName}.framework " +
                 "is dynamic. Set `isStatic = true` in its `binaries.framework { ... }` block.",
@@ -187,15 +195,19 @@ internal class AttachOverlaysToXCFramework : Action<Task> {
     override fun execute(task: Task) {
         val stash = task.overlayStash
         val xcframework = task.outputs.files.single { it.extension == "xcframework" }
-        val slices = xcframework.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("ios-") }
+        val slices = xcframework.listFiles().orEmpty().filter {
+            it.isDirectory && it.name.startsWith("ios-") && !it.name.endsWith("-maccatalyst")
+        }
 
         task.inputFrameworks().forEachIndexed { index, framework ->
             val module = stash.resolve("$index/${framework.overlayModule.name}")
             if (!module.isDirectory) return@forEachIndexed
             for (slice in slices) {
+                val sliceFramework = slice.resolve(framework.name)
+                if (!sliceFramework.isDirectory) continue
                 val isSimulator = slice.name.endsWith("-simulator")
                 val files = module.listFiles().orEmpty().filter { it.nameWithoutExtension.endsWith("-simulator") == isSimulator }
-                files.forEach { it.copyTo(slice.resolve(framework.name).overlayModule.resolve(it.name), overwrite = true) }
+                files.forEach { it.copyTo(sliceFramework.overlayModule.resolve(it.name), overwrite = true) }
             }
             module.moveTo(framework.overlayModule)
         }

@@ -447,10 +447,9 @@ internal class ObservableGenerator(
             }
 
             // 6. Functions.
-            val emittedFunctionKeys = mutableSetOf<Pair<String, Int>>()
+            val emittedSuspendSignatures = mutableSetOf<Pair<String, List<String>>>()
             for (fn in type.functions) {
-                val rendered = renderFunction(fn) ?: continue
-                emittedFunctionKeys += fn.name to fn.params.size
+                val rendered = renderFunction(fn, emittedSuspendSignatures) ?: continue
                 appendLine()
                 val fnDoc = listOfNotNull(fq, fn.declaringOwnerFqName).distinct()
                     .firstNotNullOfOrNull { kdoc.functionDoc(it, fn.name, fn.params.size) }
@@ -464,9 +463,9 @@ internal class ObservableGenerator(
                 if (suspendOwner != null) {
                     for (decl in suspendOwner.functions) {
                         val arity = decl.params.size
-                        if (decl.extensionPackageName == null && !isSuspendMemberOfAncestor(decl.name, arity)) continue
-                        if (isSuspendForwardedByAncestor(decl.name, arity, suspend)) continue
-                        if (!emittedFunctionKeys.add(decl.name to arity)) continue
+                        if (decl.extensionPackageName == null && !isSuspendMemberOfAncestor(decl)) continue
+                        if (isSuspendForwardedByAncestor(decl, suspend)) continue
+                        if (!emittedSuspendSignatures.add(suspendSignatureKey(decl))) continue
                         appendLine()
                         if (decl.extensionPackageName == null) {
                             val fnDoc = (listOf(fq) + observableAncestors)
@@ -576,28 +575,65 @@ internal class ObservableGenerator(
             appendLine("}")
         }
 
+        private fun suspendSignatureKey(decl: SuspendFunctionDecl): Pair<String, List<String>> =
+            decl.name to decl.params.map { map(it.type) }
+
         /** Whether a generated superclass declares this public `suspend` member (so this class doesn't list it). */
-        private fun isSuspendMemberOfAncestor(name: String, arity: Int): Boolean =
+        private fun isSuspendMemberOfAncestor(decl: SuspendFunctionDecl): Boolean =
             observableAncestors.any { ancestor ->
-                allTypesByFqName[ancestor]?.functions.orEmpty().any { it.isSuspend && it.name == name && it.params.size == arity }
+                val ancType = allTypesByFqName[ancestor] ?: return@any false
+                val ancTypeParams = ancType.typeParameters.toSet()
+                ancType.functions.any { ancFn ->
+                    ancFn.isSuspend &&
+                        ancFn.name == decl.name &&
+                        ancFn.params.size == decl.params.size &&
+                        ancFn.params.zip(decl.params).all { (ancParam, subParam) ->
+                            KotlinObjCNaming.containsTypeParam(ancParam.type, ancTypeParams) ||
+                                map(ancParam.type) == map(subParam.type)
+                        }
+                }
             }
 
         /** Whether a generated superclass already forwards this `suspend` function, so this class inherits it in Swift. */
-        private fun isSuspendForwardedByAncestor(name: String, arity: Int, ctx: ObservableSuspendContext): Boolean =
-            ctx.scan.owners.any { owner ->
-                owner.fqName in observableAncestors && owner.functions.any { it.name == name && it.params.size == arity }
+        private fun isSuspendForwardedByAncestor(decl: SuspendFunctionDecl, ctx: ObservableSuspendContext): Boolean {
+            val targetKey = suspendSignatureKey(decl)
+            return ctx.scan.owners.any { owner ->
+                owner.fqName in observableAncestors && owner.functions.any { suspendSignatureKey(it) == targetKey }
             }
+        }
 
-        private fun renderFunction(fn: ObservableFunction): String? {
+        private fun matchSuspendDecl(fn: ObservableFunction, owner: SuspendFunctionOwner): SuspendFunctionDecl? {
+            val candidates = owner.functions.filter { it.name == fn.name && it.params.size == fn.params.size }
+            if (candidates.isEmpty()) return null
+            val fnParamTypes = fn.params.map { map(it.type) }
+            val fnParamNames = fn.params.map { it.name }
+            return candidates.firstOrNull { it.params.map { p -> p.name } == fnParamNames && it.params.map { p -> map(p.type) } == fnParamTypes }
+                ?: candidates.firstOrNull { it.params.map { p -> map(p.type) } == fnParamTypes }
+                ?: candidates.firstOrNull { it.params.map { p -> p.name } == fnParamNames }
+                ?: candidates.singleOrNull()
+        }
+
+        private fun renderFunction(
+            fn: ObservableFunction,
+            emittedSuspendSignatures: MutableSet<Pair<String, List<String>>>,
+        ): String? {
             val arity = fn.params.size
             val ownerFq = fn.declaringOwnerFqName ?: fq
             return when {
                 fn.isSuspend -> {
                     val ctx = suspend ?: return null
+                    if (ownerTypeParamSet.isNotEmpty() && (
+                            fn.params.any { KotlinObjCNaming.containsTypeParam(it.type, ownerTypeParamSet) } ||
+                                (fn.returnType != null && KotlinObjCNaming.containsTypeParam(fn.returnType, ownerTypeParamSet))
+                            )
+                    ) {
+                        return null
+                    }
                     val owner = ctx.scan.owners.firstOrNull { it.fqName == fq }
                         ?: fn.declaringOwnerFqName?.let { declFq -> ctx.scan.owners.firstOrNull { it.fqName == declFq } }
                         ?: return null
-                    val decl = owner.functions.firstOrNull { it.name == fn.name && it.params.size == arity } ?: return null
+                    val decl = matchSuspendDecl(fn, owner) ?: return null
+                    if (!emittedSuspendSignatures.add(suspendSignatureKey(decl))) return null
                     renderSuspendDecl(decl, owner, ctx)
                 }
                 resultThrows != null && (resultThrows.claims.claimsFunction(fq, fn.name, arity) || resultThrows.claims.claimsFunction(ownerFq, fn.name, arity)) -> {

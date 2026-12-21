@@ -922,10 +922,14 @@ class SwiftSupportPipeline(
             }
         }
 
-        if (settings.apiNotesPath.isNotBlank() && !apiNotes.isEmpty()) {
+        if (settings.apiNotesPath.isNotBlank()) {
             val apiNotesFile = moduleRootDir.resolve(settings.apiNotesPath).normalize()
-            apiNotesFile.createParentDirectories()
-            writeIfChanged(apiNotesFile, apiNotes.render())
+            if (!apiNotes.isEmpty()) {
+                apiNotesFile.createParentDirectories()
+                writeIfChanged(apiNotesFile, apiNotes.render())
+            } else {
+                apiNotesFile.deleteIfExists()
+            }
         }
 
         if (immutableResult != null) {

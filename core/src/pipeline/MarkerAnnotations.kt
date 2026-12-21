@@ -14,16 +14,26 @@ import kotlin.io.path.writeText
 /** Emits the marker annotations (`@SwiftEnumRepresentable`, `@Observable`) that consumer sources compile against. */
 object MarkerAnnotations {
     fun sync(settings: Settings, directory: Path) {
+        sync(
+            emitSealedEnumAnnotation = settings.sealedEnums.enabled && settings.sealedEnums.emitAnnotation,
+            emitObservableAnnotation = settings.observables.enabled && settings.observables.emitAnnotation,
+            directory = directory,
+        )
+    }
+
+    fun sync(
+        emitSealedEnumAnnotation: Boolean,
+        emitObservableAnnotation: Boolean,
+        directory: Path,
+    ) {
         directory.createDirectories()
         syncFile(
             target = directory.resolve(SealedEnumGenerator.KOTLIN_ANNOTATION_FILE_NAME),
-            content = SealedEnumGenerator.generateKotlinAnnotation()
-                .takeIf { settings.sealedEnums.enabled && settings.sealedEnums.emitAnnotation },
+            content = SealedEnumGenerator.generateKotlinAnnotation().takeIf { emitSealedEnumAnnotation },
         )
         syncFile(
             target = directory.resolve(ObservableGenerator.KOTLIN_ANNOTATION_FILE_NAME),
-            content = ObservableGenerator.generateKotlinAnnotation()
-                .takeIf { settings.observables.enabled && settings.observables.emitAnnotation },
+            content = ObservableGenerator.generateKotlinAnnotation().takeIf { emitObservableAnnotation },
         )
     }
 

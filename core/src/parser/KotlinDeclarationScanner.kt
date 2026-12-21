@@ -158,6 +158,8 @@ internal fun resolveScannedType(
     if (owner.packageName.isNotEmpty()) {
         byFqName["${owner.packageName}.$rawName"]?.let { return it }
     }
+    val wildcardMatches = owner.wildcardImports.mapNotNull { pkg -> byFqName["$pkg.$rawName"] }
+    if (wildcardMatches.size == 1) return wildcardMatches.single()
     val simple = rawName.substringAfterLast('.')
     val candidates = bySimpleName[simple].orEmpty()
     return candidates.singleOrNull()

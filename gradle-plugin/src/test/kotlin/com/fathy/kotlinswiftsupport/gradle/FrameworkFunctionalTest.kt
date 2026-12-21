@@ -111,7 +111,11 @@ class FrameworkFunctionalTest {
     fun `removes the overlay when Swift generation is turned off`() {
         val kotlin = """iosSimulatorArm64 { binaries.framework { baseName = "MySharedKit"; isStatic = true } }"""
         val framework = project.file("build/bin/iosSimulatorArm64/debugFramework/MySharedKit.framework")
-        val overlay = listOf("Modules/MySharedKit.swiftmodule", "Headers/MySharedKit.apinotes").map(framework::resolve)
+        val overlay = listOf(
+            "Modules/MySharedKit.swiftmodule",
+            "Headers/MySharedKit.apinotes",
+            ".kotlin-swift-support-arm64.sha256",
+        ).map(framework::resolve)
 
         project.buildScript(kotlin)
         project.run("linkDebugFrameworkIosSimulatorArm64")

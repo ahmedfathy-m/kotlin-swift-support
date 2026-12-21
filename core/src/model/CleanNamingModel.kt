@@ -62,6 +62,7 @@ data class TopLevelFileDecl(
     val hasUnbridgedPublicMembers: Boolean,
     /** Candidates only: the generator bridges those whose receiver became a Swift enum. */
     val extensionProperties: List<ExtensionPropertyDecl> = emptyList(),
+    val wildcardImports: Set<String> = emptySet(),
 ) {
     val facadeClassName: String
         get() = "${fileNameStem.replaceFirstChar { it.uppercaseChar() }}Kt"

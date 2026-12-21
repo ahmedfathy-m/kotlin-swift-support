@@ -75,6 +75,7 @@ class SwiftSupportPipelineTest {
             assertEquals(1, third.writtenFiles) // KotlinSwiftSupport.swift updated (no longer needs Sealed)
             assertEquals(1, third.deletedFiles) // SealedEnums.swift deleted
             assertFalse(outputDir.resolve("SealedEnums.swift").exists())
+            assertFalse(root.resolve("build/kotlin-swift-support/KotlinModules.apinotes").exists())
             assertTrue(outputDir.resolve("KotlinFlows.swift").exists())
             assertTrue(handWritten.exists())
         } finally {

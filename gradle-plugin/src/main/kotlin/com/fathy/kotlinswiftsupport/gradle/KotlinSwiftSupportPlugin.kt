@@ -6,6 +6,7 @@ import org.gradle.api.Project
 import org.gradle.api.tasks.TaskProvider
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
 import org.jetbrains.kotlin.gradle.plugin.mpp.Framework
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
@@ -45,7 +46,7 @@ class KotlinSwiftSupportPlugin : Plugin<Project> {
                     .flatMap { it.binaries.withType(Framework::class.java) }
                     .map { frameworkModuleName(it.baseName) }
                     .distinct()
-                if (names.size > 1) {
+                if (names.size > 1 && extension.generateSwift.get()) {
                     throw GradleException(
                         "kotlin-swift-support: ${project.displayName} builds iOS frameworks named ${names.joinToString()}. " +
                             "Choose the one to add Swift support to with kotlinSwiftSupport { kotlinFrameworkName = \"...\" }.",
@@ -72,7 +73,12 @@ class KotlinSwiftSupportPlugin : Plugin<Project> {
         // Separate from the generate task: common sources compile against the annotations and are its input.
         val annotations = project.tasks.register("generateSwiftSupportAnnotations", GenerateMarkerAnnotations::class.java) { task ->
             task.description = "Generates the kotlin-swift-support marker annotations."
-            task.options.set(extension)
+            task.emitSealedEnumAnnotation.set(
+                extension.sealedEnums.enabled.zip(extension.sealedEnums.emitAnnotation) { enabled, emit -> enabled && emit },
+            )
+            task.emitObservableAnnotation.set(
+                extension.observables.enabled.zip(extension.observables.emitAnnotation) { enabled, emit -> enabled && emit },
+            )
             task.outputDirectory.set(annotationsDir)
         }
         kotlin.sourceSets.named(KotlinSourceSet.COMMON_MAIN_SOURCE_SET_NAME) { commonMain ->
@@ -102,6 +108,17 @@ class KotlinSwiftSupportPlugin : Plugin<Project> {
                 main.defaultSourceSet.kotlin.srcDir(generate.flatMap { it.kotlinBridgesDirectory.dir(target.name) })
             }
         }
+        // Validation also runs on non-iOS compilations (e.g. JVM/Android modules with `generateSwift = false`) and `check`.
+        kotlin.targets.configureEach { target ->
+            if (target is KotlinNativeTarget && target.konanTarget.family == Family.IOS) return@configureEach
+            if (target.platformType == KotlinPlatformType.common) return@configureEach
+            target.compilations.configureEach { compilation ->
+                if (!compilation.name.endsWith("Test")) {
+                    compilation.compileTaskProvider.configure { it.dependsOn(generate) }
+                }
+            }
+        }
+        project.tasks.matching { it.name == "check" }.configureEach { it.dependsOn(generate) }
         return generate
     }
 

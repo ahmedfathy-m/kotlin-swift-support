@@ -25,8 +25,11 @@ import java.nio.file.Path
 
 @DisableCachingByDefault(because = "Writes two small constant files")
 abstract class GenerateMarkerAnnotations : DefaultTask() {
-    @get:Nested
-    abstract val options: Property<KotlinSwiftSupportExtension>
+    @get:Input
+    abstract val emitSealedEnumAnnotation: Property<Boolean>
+
+    @get:Input
+    abstract val emitObservableAnnotation: Property<Boolean>
 
     @get:OutputDirectory
     abstract val outputDirectory: DirectoryProperty
@@ -34,7 +37,8 @@ abstract class GenerateMarkerAnnotations : DefaultTask() {
     @TaskAction
     fun generate() {
         MarkerAnnotations.sync(
-            settings = options.get().toCore(outputDir = "", apiNotesPath = ""),
+            emitSealedEnumAnnotation = emitSealedEnumAnnotation.get(),
+            emitObservableAnnotation = emitObservableAnnotation.get(),
             directory = outputDirectory.get().asFile.toPath(),
         )
     }

@@ -30,15 +30,19 @@ if [ -f "${APINOTES_SRC}" ]; then
   if ! cmp -s "${APINOTES_SRC}" "${APINOTES_DST}" 2>/dev/null; then
     cp "${APINOTES_SRC}" "${APINOTES_DST}"
   fi
+elif [ -f "${APINOTES_DST}" ]; then
+  rm -f "${APINOTES_DST}"
 fi
+
+SWIFTMODULE_DIR="${MODULES_DIR}/${FRAMEWORK_NAME}.swiftmodule"
 
 # 2. Collect generated Swift sources.
 set -- "${SWIFT_DIR}"/*.swift
 if [ ! -f "$1" ]; then
+  rm -rf "${SWIFTMODULE_DIR}"
   exit 0
 fi
 
-SWIFTMODULE_DIR="${MODULES_DIR}/${FRAMEWORK_NAME}.swiftmodule"
 mkdir -p "${SWIFTMODULE_DIR}"
 
 OPT_FLAG="-Onone"

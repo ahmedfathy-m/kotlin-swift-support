@@ -552,6 +552,99 @@ class ObservableGeneratorTest {
     }
 
     @Test
+    fun `traceInheritance handles same-arity suspend and non-suspend overloads on generic superclasses`() {
+        val source = """
+            package com.example.overloads
+
+            import androidx.lifecycle.ViewModel
+            import kotlinx.coroutines.flow.MutableStateFlow
+            import kotlinx.coroutines.flow.StateFlow
+
+            interface ViewState
+            interface ViewEvent
+
+            abstract class BaseViewModel<State : ViewState, Event : ViewEvent>(initialState: State) : ViewModel() {
+                val viewState: StateFlow<State> = MutableStateFlow(initialState)
+                suspend fun send(raw: String) {}
+                suspend fun send(event: Event) {}
+                suspend fun load(event: Event) {}
+            }
+
+            data class PostsState(val count: Long = 0L) : ViewState
+            @SwiftEnumRepresentable
+            sealed interface PostsEvent : ViewEvent {
+                data object Refresh : PostsEvent
+            }
+
+            class PostsViewModel : BaseViewModel<PostsState, PostsEvent>(PostsState()) {
+                fun load(id: Long) {}
+            }
+        """.trimIndent()
+
+        withFixture(source) { root, kotlinGenDir ->
+            SwiftSupportPipeline(
+                testSettings(traceInheritance = true, baseClasses = listOf("androidx.lifecycle.ViewModel")),
+            ).run(root, kotlinGeneratedDir = kotlinGenDir)
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            fun section(name: String) = swift.substringAfter("// MARK: - $name").substringBefore("// MARK: -")
+
+            val base = section("BaseViewModel")
+            assertEquals(1, Regex("public func send\\(raw: String").findAll(base).count())
+            assertFalse(base.contains("send(event:"), "generic overload has no bridge on the base class")
+
+            val posts = section("PostsViewModel")
+            assertContains(posts, "public func send(event: PostsEvent, isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertContains(posts, "public func load(id: Int) {")
+            assertContains(posts, "public func load(event: PostsEvent, isolation: isolated (any Actor)? = #isolation) async throws {")
+        }
+    }
+
+    @Test
+    fun `baseClasses resolves wildcard-imported scanned superclasses when simple names collide`() {
+        val root = Files.createTempDirectory("kss-observable-wildcard-collision")
+        try {
+            val srcDir = root.resolve("src").createDirectories()
+            val kotlinGenDir = root.resolve("kotlin-gen").createDirectories()
+            srcDir.resolve("BaseA.kt").writeText(
+                """
+                package com.example.a
+                import androidx.lifecycle.ViewModel
+                import kotlinx.coroutines.flow.MutableStateFlow
+                import kotlinx.coroutines.flow.StateFlow
+
+                abstract class SharedBase : ViewModel() {
+                    val ready: StateFlow<Boolean> = MutableStateFlow(true)
+                }
+                """.trimIndent(),
+            )
+            srcDir.resolve("BaseB.kt").writeText(
+                """
+                package com.example.b
+
+                abstract class SharedBase
+                """.trimIndent(),
+            )
+            srcDir.resolve("HomeViewModel.kt").writeText(
+                """
+                package com.example.c
+                import com.example.a.*
+
+                class HomeViewModel : SharedBase()
+                """.trimIndent(),
+            )
+
+            SwiftSupportPipeline(testSettings(baseClasses = listOf("androidx.lifecycle.ViewModel")))
+                .run(root, kotlinGeneratedDir = kotlinGenDir)
+
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            assertContains(swift, "public final class HomeViewModel")
+            assertContains(swift, "public private(set) var ready: Bool")
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `traceInheritance rejects sealed and non-public superclasses`() {
         val source = """
             package com.example.bad

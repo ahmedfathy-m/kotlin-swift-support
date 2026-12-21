@@ -168,6 +168,7 @@ private class SingleFileCleanNamingScanner(
     private var idx = 0
     private var packageName = ""
     private val imports = mutableMapOf<String, String>()
+    private val wildcardImports = mutableSetOf<String>()
 
     private val typeRenames = mutableListOf<SwiftTypeRename>()
     private val memberPropertyRenames = linkedMapOf<Pair<String, String>, String>()
@@ -216,6 +217,7 @@ private class SingleFileCleanNamingScanner(
                 properties = topLevelProperties,
                 hasUnbridgedPublicMembers = hasUnbridgedPublicTopLevel,
                 extensionProperties = extensionProperties,
+                wildcardImports = wildcardImports.toSet(),
             )
         } else {
             null
@@ -265,8 +267,12 @@ private class SingleFileCleanNamingScanner(
             }
         }
         if (current().kind == TokenKind.SEMICOLON) advance()
-        if (parts.isNotEmpty() && parts.last() != "*") {
-            imports[alias ?: parts.last()] = parts.joinToString(".")
+        if (parts.isNotEmpty()) {
+            if (parts.last() == "*") {
+                wildcardImports += parts.dropLast(1).joinToString(".")
+            } else {
+                imports[alias ?: parts.last()] = parts.joinToString(".")
+            }
         }
     }
 
@@ -624,6 +630,8 @@ private class SingleFileCleanNamingScanner(
         if (parts.size < 2 || current().kind != TokenKind.COLON) return null
         advance()
         val type = parseTypeRef() ?: return null
+        // A `where` clause constrains the receiver's type parameters just like inline `<T : Foo>`.
+        if (typeParams.isNotEmpty() && checkIdentifier("where")) return null
 
         val appliesToAllReceivers = receiverArgs.all { it.isStarProjection || (it.name in typeParams && !it.isNullable) } &&
             receiverArgs.filterNot { it.isStarProjection }.let { args -> args.distinctBy { it.name }.size == args.size }
