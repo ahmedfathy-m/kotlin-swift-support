@@ -7,6 +7,8 @@ enum class SuspendOwnerKind {
     SEALED,
     VALUE_CLASS,
     TOP_LEVEL,
+    /** Top-level `suspend` extension on a primitive, `String`, Foundation type, or nullable receiver. */
+    EXTENSION_RECEIVER,
 }
 
 data class SuspendFunctionDecl(
@@ -50,6 +52,10 @@ data class SuspendFunctionOwner(
     val fileNameStem: String = "",
     /** For [SuspendOwnerKind.TOP_LEVEL], true when the file has other non-bridged public top-level members. */
     val hasOtherPublicTopLevel: Boolean = false,
+    /** For [SuspendOwnerKind.EXTENSION_RECEIVER], the Kotlin receiver type (including nullability). */
+    val extensionReceiverType: KotlinTypeRef? = null,
+    /** For [SuspendOwnerKind.EXTENSION_RECEIVER] wrapping a nullable scanned type, its original owner kind (`ENUM` / `SEALED`). */
+    val extensionReceiverKind: SuspendOwnerKind? = null,
     val functions: List<SuspendFunctionDecl>,
 ) {
     val relativeQualifiedName: String

@@ -43,14 +43,30 @@ data class TopLevelFunctionDecl(
     val swiftName: ParsedSwiftFunctionName? = null,
 )
 
-/** A read-only top-level extension property (`val LoadingState<*>.isLoaded: Boolean`). */
+/** A read-only top-level extension property (`val LoadingState<*>.isLoaded: Boolean`, `val String?.orEmpty: String`). */
 data class ExtensionPropertyDecl(
-    /** Receiver type as written, without type arguments (`LoadingState`). */
+    /** Receiver type as written, without type arguments or `?` (`LoadingState`, `String`). */
     val receiverName: String,
     /** Fully-qualified receiver name when the file imports it explicitly. */
     val importedReceiverFqName: String?,
+    val receiverIsNullable: Boolean = false,
     val name: String,
     val type: KotlinTypeRef,
+    val swiftName: String? = null,
+)
+
+/** A top-level non-suspend extension function (`fun String.slugify(): String`, `fun Status?.label(fallback: String): String`). */
+data class ExtensionFunctionDecl(
+    /** Receiver type as written, without type arguments or `?`. */
+    val receiverName: String,
+    /** Fully-qualified receiver name when the file imports it explicitly. */
+    val importedReceiverFqName: String?,
+    val receiverIsNullable: Boolean = false,
+    val name: String,
+    val params: List<SealedFunctionParam>,
+    /** `null` when the function returns `Unit` (implicit or explicit). */
+    val returnType: KotlinTypeRef?,
+    val swiftName: ParsedSwiftFunctionName? = null,
 )
 
 data class TopLevelFileDecl(
@@ -60,8 +76,10 @@ data class TopLevelFileDecl(
     val functions: List<TopLevelFunctionDecl>,
     val properties: List<TopLevelPropertyDecl>,
     val hasUnbridgedPublicMembers: Boolean,
-    /** Candidates only: the generator bridges those whose receiver became a Swift enum. */
+    /** Candidates only: the generator bridges those targeting Swift enums, primitives, or Foundation types. */
     val extensionProperties: List<ExtensionPropertyDecl> = emptyList(),
+    /** Candidates only: the generator bridges those targeting Swift enums, primitives, or Foundation types. */
+    val extensionFunctions: List<ExtensionFunctionDecl> = emptyList(),
     val wildcardImports: Set<String> = emptySet(),
 ) {
     val facadeClassName: String

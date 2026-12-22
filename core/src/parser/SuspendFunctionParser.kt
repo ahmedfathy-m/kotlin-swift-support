@@ -1,5 +1,6 @@
 package com.fathy.kotlinswiftsupport.parser
 
+import com.fathy.kotlinswiftsupport.PlatformBitSize
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
 import com.fathy.kotlinswiftsupport.model.ParsedSwiftFunctionName
 import com.fathy.kotlinswiftsupport.model.SealedFunctionParam
@@ -8,6 +9,7 @@ import com.fathy.kotlinswiftsupport.model.SuspendFunctionOwner
 import com.fathy.kotlinswiftsupport.model.SuspendOwnerKind
 import com.fathy.kotlinswiftsupport.model.SuspendScanResult
 import com.fathy.kotlinswiftsupport.model.Visibility
+import com.fathy.kotlinswiftsupport.swift.FoundationBridge
 import com.fathy.kotlinswiftsupport.swift.KotlinObjCNaming
 
 /**
@@ -191,6 +193,7 @@ internal class SuspendFunctionParser {
 
                 // Top-level `suspend` extensions whose receiver targets this traced superclass.
                 for (ext in extensionsByReceiverFq[traced.fqName].orEmpty()) {
+                    if (ext.receiverType.isNullable) continue
                     val key = ext.name to ext.params.size
                     if (key in seenKeys) continue
                     val patternArgs = ext.receiverType.typeArguments
@@ -347,6 +350,7 @@ internal class SuspendFunctionParser {
             ) {
                 val candidates = extensionsByReceiverFq[targetFq] ?: return
                 for (ext in candidates) {
+                    if (ext.receiverType.isNullable) continue
                     if (targetFq in subObservableAncestors && (targetFq to ext) in liftedExtensions) continue
                     val key = ext.name to ext.params.size
                     if (key in seenKeys) continue
@@ -564,7 +568,192 @@ internal class SuspendFunctionParser {
             }
         }
 
-        val finalOwners = (ownersByFqName.values + topLevelOwners)
+        // Pass 3: Attach top-level `suspend` extensions to `enum class`, `sealed interface`/`sealed class`,
+        // primitive / `String`, and Foundation receivers (both non-null and nullable).
+        val extensionReceiverOwners = linkedMapOf<String, SuspendFunctionOwner>()
+
+        fun addExtensionReceiverFunction(
+            groupKey: String,
+            simpleName: String,
+            packageName: String,
+            enclosingNames: List<String>,
+            isGeneric: Boolean,
+            typeParameters: List<String>,
+            receiverType: KotlinTypeRef,
+            receiverKind: SuspendOwnerKind?,
+            ext: RawSuspendExtensionRecord,
+        ) {
+            val decl = SuspendFunctionDecl(
+                name = ext.name,
+                params = ext.params,
+                returnType = ext.returnType,
+                isOverride = false,
+                swiftName = ext.swiftName,
+                extensionPackageName = ext.packageName,
+            )
+            val existing = extensionReceiverOwners[groupKey]
+            val extWildcards = (ext.wildcardImports + listOfNotNull(ext.packageName.takeIf { it.isNotEmpty() })).distinct()
+            if (existing != null) {
+                if (existing.functions.any { it.name == decl.name && it.params.size == decl.params.size && it.params.map { p -> p.type } == decl.params.map { p -> p.type } }) {
+                    return
+                }
+                extensionReceiverOwners[groupKey] = existing.copy(
+                    imports = ext.imports + existing.imports,
+                    wildcardImports = (existing.wildcardImports + extWildcards).distinct(),
+                    functions = existing.functions + decl,
+                )
+            } else {
+                extensionReceiverOwners[groupKey] = SuspendFunctionOwner(
+                    simpleName = simpleName,
+                    packageName = packageName,
+                    enclosingNames = enclosingNames,
+                    kind = SuspendOwnerKind.EXTENSION_RECEIVER,
+                    isGeneric = isGeneric,
+                    typeParameters = typeParameters,
+                    imports = ext.imports,
+                    wildcardImports = extWildcards,
+                    extensionReceiverType = receiverType,
+                    extensionReceiverKind = receiverKind,
+                    functions = listOf(decl),
+                )
+            }
+        }
+
+        for (record in rawTypes) {
+            if (record.shouldSkipSelf) continue
+            if (record.kind != SuspendOwnerKind.ENUM && record.kind != SuspendOwnerKind.SEALED) continue
+            val candidates = extensionsByReceiverFq[record.fqName] ?: continue
+            val existingOwner = ownersByFqName[record.fqName]
+            val seenKeys = mutableSetOf<Pair<String, Int>>()
+            existingOwner?.functions?.forEach { seenKeys += it.name to it.params.size }
+            record.declaredSuspendKeys.forEach { seenKeys += it }
+            val nonNullExtensions = mutableListOf<SuspendFunctionDecl>()
+            val mergedImports = linkedMapOf<String, String>()
+            val mergedWildcards = linkedSetOf<String>()
+
+            for (ext in candidates) {
+                if (ext.typeParamBounds.values.any { it.isNotEmpty() }) continue
+                val patternArgs = ext.receiverType.typeArguments
+                if (patternArgs.size != record.typeParameters.size) continue
+                val extParamSet = ext.typeParamNames.toSet()
+                val appliesToAll = patternArgs.all { it.isStarProjection || (it.name in extParamSet && !it.isNullable) } &&
+                    patternArgs.filterNot { it.isStarProjection }.let { args -> args.distinctBy { it.name }.size == args.size } &&
+                    extParamSet.all { tp -> patternArgs.any { !it.isStarProjection && it.name == tp } }
+                if (!appliesToAll) continue
+                if (ext.params.any { KotlinObjCNaming.containsTypeParam(it.type, extParamSet) }) continue
+                if (ext.returnType != null && KotlinObjCNaming.containsTypeParam(ext.returnType, extParamSet)) continue
+
+                if (ext.receiverType.isNullable) {
+                    val starArgs = record.typeParameters.map { KotlinTypeRef(name = "*", isStarProjection = true) }
+                    addExtensionReceiverFunction(
+                        groupKey = "${record.fqName}?",
+                        simpleName = "${record.simpleName}Opt",
+                        packageName = record.packageName,
+                        enclosingNames = record.enclosingNames,
+                        isGeneric = record.typeParameters.isNotEmpty(),
+                        typeParameters = record.typeParameters,
+                        receiverType = KotlinTypeRef(name = record.fqName, typeArguments = starArgs, isNullable = true),
+                        receiverKind = record.kind,
+                        ext = ext,
+                    )
+                } else {
+                    val key = ext.name to ext.params.size
+                    if (key in seenKeys) continue
+                    seenKeys += key
+                    nonNullExtensions += SuspendFunctionDecl(
+                        name = ext.name,
+                        params = ext.params,
+                        returnType = ext.returnType,
+                        isOverride = false,
+                        swiftName = ext.swiftName,
+                        extensionPackageName = ext.packageName,
+                    )
+                    for ((k, v) in ext.imports) mergedImports.putIfAbsent(k, v)
+                    mergedWildcards += ext.wildcardImports
+                    if (ext.packageName.isNotEmpty()) mergedWildcards += ext.packageName
+                }
+            }
+
+            if (nonNullExtensions.isNotEmpty()) {
+                val combinedImports = mergedImports + record.imports
+                val combinedWildcards = (record.wildcardImports + mergedWildcards).distinct()
+                ownersByFqName[record.fqName] = if (existingOwner != null) {
+                    existingOwner.copy(
+                        imports = combinedImports,
+                        wildcardImports = combinedWildcards,
+                        functions = existingOwner.functions + nonNullExtensions,
+                    )
+                } else {
+                    SuspendFunctionOwner(
+                        simpleName = record.simpleName,
+                        packageName = record.packageName,
+                        enclosingNames = record.enclosingNames,
+                        kind = record.kind,
+                        isGeneric = record.typeParameters.isNotEmpty(),
+                        typeParameters = record.typeParameters,
+                        typeParameterBounds = record.typeParameterBounds,
+                        supertypeNames = record.supertypeRefs.map { it.name },
+                        imports = combinedImports,
+                        wildcardImports = combinedWildcards,
+                        functions = nonNullExtensions,
+                    )
+                }
+            }
+        }
+
+        // Built-in primitive / `String` and Foundation receivers (non-null and nullable).
+        for (ext in rawExtensions) {
+            if (ext.typeParamNames.isNotEmpty() || ext.receiverType.typeArguments.isNotEmpty()) continue
+            val resolvedUserFq = resolveTypeFqName(
+                raw = ext.receiverType.name,
+                packageName = ext.packageName,
+                enclosingNames = emptyList(),
+                imports = ext.imports,
+                wildcardImports = ext.wildcardImports,
+                knownTypeFqNames = knownTypeFqNames,
+                knownTypesBySimple = knownTypesBySimple,
+            )
+            if (resolvedUserFq in rawTypesByFqName) continue
+
+            val raw = ext.receiverType.name
+            val firstSeg = raw.substringBefore('.')
+            val imported = ext.imports[firstSeg]?.let { imp ->
+                if ('.' in raw) "$imp.${raw.substringAfter('.')}" else imp
+            }
+            val effectiveName = imported ?: raw
+            val kotlinStdlibSimple = when {
+                effectiveName.startsWith("kotlin.") && '.' !in effectiveName.removePrefix("kotlin.") ->
+                    effectiveName.removePrefix("kotlin.")
+                '.' !in effectiveName -> effectiveName
+                else -> null
+            }
+            val canonicalBuiltin: String? = when {
+                kotlinStdlibSimple == "String" -> "String"
+                kotlinStdlibSimple == "Char" -> if (!ext.receiverType.isNullable) "Char" else null
+                kotlinStdlibSimple != null && KotlinObjCNaming.primitiveSpec(kotlinStdlibSimple, PlatformBitSize.BITS_64) != null ->
+                    kotlinStdlibSimple
+                FoundationBridge.specForName(effectiveName, bridgeByteArray = true) != null ->
+                    if (effectiveName == "kotlin.ByteArray") "ByteArray" else effectiveName
+                else -> null
+            }
+            if (canonicalBuiltin == null) continue
+
+            val isNullable = ext.receiverType.isNullable
+            val stem = canonicalBuiltin.substringAfterLast('.') + if (isNullable) "Opt" else ""
+            addExtensionReceiverFunction(
+                groupKey = "$canonicalBuiltin${if (isNullable) "?" else ""}",
+                simpleName = stem,
+                packageName = "",
+                enclosingNames = emptyList(),
+                isGeneric = false,
+                typeParameters = emptyList(),
+                receiverType = KotlinTypeRef(name = canonicalBuiltin, isNullable = isNullable),
+                receiverKind = null,
+                ext = ext,
+            )
+        }
+
+        val finalOwners = (ownersByFqName.values + extensionReceiverOwners.values + topLevelOwners)
             .sortedWith(compareBy<SuspendFunctionOwner> { it.kind == SuspendOwnerKind.TOP_LEVEL }.thenBy { it.fqName })
 
         return SuspendScanResult(
@@ -948,7 +1137,7 @@ private class SingleFileSuspendScanner(
             skipRestOfFunction()
 
             if (!isPublic || !isSuspend || isInline || isExpect || isOperatorOrInfix) return
-            if (receiverType.isNullable || receiverType.name in typeParamBounds.keys || receiverType.name == "Any") return
+            if (receiverType.name in typeParamBounds.keys || receiverType.name == "Any") return
             val fqFun = if (packageName.isEmpty()) extFunName else "$packageName.$extFunName"
             val fqFacade = if (packageName.isEmpty()) facadeClassName else "$packageName.$facadeClassName"
             val excluded = isExcluded(extFunName, extFunName, fqFun) ||
@@ -959,7 +1148,9 @@ private class SingleFileSuspendScanner(
                 params.any { containsUnsupportedType(it.type) }
             if (hasUnsupportedTypes || excluded) return
 
-            val customSwiftName = extensionSuspendFunctionRenames["$fileNameStem:${receiverType.name}" to extFunName]
+            val receiverKey = if (receiverType.isNullable) "${receiverType.name}?" else receiverType.name
+            val customSwiftName = extensionSuspendFunctionRenames["$fileNameStem:$receiverKey" to extFunName]
+                ?: extensionSuspendFunctionRenames["$fileNameStem:${receiverType.name}" to extFunName]
             extensionRecords += RawSuspendExtensionRecord(
                 name = extFunName,
                 packageName = packageName,

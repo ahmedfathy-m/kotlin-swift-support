@@ -203,13 +203,230 @@ class CleanNamingGeneratorTest {
         assertContains(swift, "public extension AppError {\n    var isWildcardReachable: Bool {\n        sealedValue.isWildcardReachable\n    }\n}")
         assertContains(swift, "public func retryLimit() -> Int {")
 
+        // Generic sealed nullable receiver (`LoadingState<*>?`) and built-in `String` are also bridged.
+        assertContains(
+            swift,
+            "public extension Optional where Wrapped: Sealed, Wrapped.SealedType == any __LoadingState {\n" +
+                "    var isMissing: Bool {\n        LoadingStateKt.isMissing(self?.sealedValue)\n    }\n}",
+        )
+        assertContains(
+            swift,
+            "public extension String {\n    var isURL: Bool {\n        AppErrorSupportKt.isURL(self)\n    }\n}",
+        )
+
         for (
             name in listOf(
-                "idle", "isMissing", "isBlank", "isBounded", "isWhereBounded", "valueOrNull",
-                "isEmpty", "inferred", "secret", "flag", "isURL", "isUnrelated", "isOpaque",
+                "idle", "isBlank", "isBounded", "isWhereBounded", "valueOrNull",
+                "isEmpty", "inferred", "secret", "flag", "isUnrelated", "isOpaque",
             )
         ) {
             assertFalse(swift.contains("var $name"), "$name must not be bridged")
+        }
+    }
+
+    @Test
+    fun `bridges extension functions and computed properties across enum classes, sealed enums, primitives, and Foundation types with nullable receivers and SwiftName`() {
+        val root = Files.createTempDirectory("kss-all-extensions")
+        try {
+            val srcDir = root.resolve("src").createDirectories()
+            val kotlinGenDir = root.resolve("kotlin-gen").createDirectories()
+
+            srcDir.resolve("Extensions.kt").writeText(
+                """
+                package com.example.ext
+
+                import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
+                import kotlin.time.Duration
+                import kotlin.time.Instant
+                import kotlin.uuid.Uuid
+                import kotlinx.datetime.LocalDate
+                import kotlinx.datetime.TimeZone
+
+                annotation class SwiftName(val value: String)
+
+                enum class TicketStatus {
+                    ACTIVE,
+                    USED,
+                }
+
+                @SwiftEnumRepresentable
+                sealed interface LoadResult<out T> {
+                    data object Idle : LoadResult<Nothing>
+                    data class Ok<T>(val value: T) : LoadResult<T>
+                }
+
+                @SwiftEnumRepresentable
+                sealed class AppError {
+                    data object Network : AppError()
+                    data class Unknown(val code: Long) : AppError()
+                }
+
+                // 1. Kotlin enum class (non-null + nullable)
+                val TicketStatus.displayName: String get() = name
+                val TicketStatus?.fallbackName: String get() = this?.name ?: "none"
+                fun TicketStatus.badge(prefix: String = "#"): String = "${'$'}prefix${'$'}name"
+                @SwiftName("label(orDefault:)")
+                fun TicketStatus?.labelOr(fallback: String): String = this?.name ?: fallback
+
+                // 2. Sealed interface & sealed class (non-null + nullable)
+                val LoadResult<*>.isOk: Boolean get() = this is LoadResult.Ok<*>
+                val LoadResult<*>?.isMissing: Boolean get() = this == null
+                @SwiftName("describe(withPrefix:)")
+                fun <T> LoadResult<T>.format(prefix: String): String = prefix
+                fun LoadResult<*>?.summaryOr(fallback: String): String = fallback
+
+                val AppError.errorCode: Long get() = 1L
+                val AppError?.codeOrZero: Long get() = 0L
+                fun AppError.formatMessage(verbose: Boolean = false): String = ""
+                @SwiftName("message(defaultingTo:)")
+                fun AppError?.messageOr(fallback: String): String = fallback
+
+                // 3. Primitives & String (non-null + nullable)
+                val String.isSlug: Boolean get() = true
+                val String?.orEmptyLabel: String get() = this ?: ""
+                @SwiftName("slugified(_:)")
+                fun String.toSlug(separator: String = "-"): String = this
+                @SwiftName("orFallback(_:)")
+                fun String?.orDefault(fallback: String): String = this ?: fallback
+
+                val Int.isEven: Boolean get() = this % 2 == 0
+                val Int?.orZeroInt: Int get() = this ?: 0
+                fun Long.clamped(max: Long): Long = if (this > max) max else this
+                val Long?.orZeroLong: Long get() = this ?: 0L
+                val Boolean.yesNo: String get() = if (this) "yes" else "no"
+                val Boolean?.orFalse: Boolean get() = this ?: false
+                fun Double.roundedTo(digits: Int): Double = this
+                val Double?.orZeroDouble: Double get() = this ?: 0.0
+
+                // 4. Foundation types (non-null + nullable)
+                val Instant.epochSec: Long get() = 0L
+                val Instant?.orEpoch: Instant get() = TODO()
+                @SwiftName("isAfter(_:)")
+                fun Instant.after(other: Instant): Boolean = true
+                @SwiftName("formatted(orFallback:)")
+                fun Instant?.formatOr(fallback: String): String = fallback
+
+                val Uuid.shortTag: String get() = ""
+                fun Uuid?.orRandom(): Uuid = TODO()
+
+                val Duration.isPositiveSec: Boolean get() = true
+                val Duration?.orZeroSec: Duration get() = TODO()
+
+                fun ByteArray.toHex(): String = ""
+                fun ByteArray?.orEmptyHex(): String = ""
+
+                val LocalDate.isWeekend: Boolean get() = false
+                val LocalDate?.orDefaultDate: LocalDate get() = TODO()
+
+                val TimeZone.displayCode: String get() = ""
+                fun TimeZone?.orUtc(): TimeZone = TODO()
+                """.trimIndent(),
+            )
+
+            SwiftSupportPipeline(testSettings()).run(root, kotlinGeneratedDir = kotlinGenDir)
+
+            val swift = root.resolve("generated/KotlinTopLevel.swift").readText()
+            val foundationBridge = kotlinGenDir.resolve("KotlinSwiftFoundationBridge.kt").readText()
+
+            // 1. Kotlin enum class
+            assertContains(swift, "public extension TicketStatus {\n    var displayName: String {\n        kotlinValue.displayName\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == TicketStatus {\n    var fallbackName: String {\n        ExtensionsKt.fallbackName(self?.kotlinValue)\n    }\n}")
+            assertContains(swift, "public extension TicketStatus {\n    func badge(prefix: String = \"#\") -> String {\n        kotlinValue.badge(prefix: prefix)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == TicketStatus {\n    func label(orDefault fallback: String) -> String {\n        ExtensionsKt.labelOr(self?.kotlinValue, fallback: fallback)\n    }\n}")
+
+            // 2. Sealed interface & sealed class
+            assertContains(swift, "public extension LoadResult {\n    var isOk: Bool {\n        ExtensionsKt.isOk(sealedValue)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped: Sealed, Wrapped.SealedType == any __LoadResult {\n    var isMissing: Bool {\n        ExtensionsKt.isMissing(self?.sealedValue)\n    }\n}")
+            assertContains(swift, "public extension LoadResult {\n    func describe(withPrefix prefix: String) -> String {\n        ExtensionsKt.format(sealedValue, prefix: prefix)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped: Sealed, Wrapped.SealedType == any __LoadResult {\n    func summaryOr(fallback: String) -> String {\n        ExtensionsKt.summaryOr(self?.sealedValue, fallback: fallback)\n    }\n}")
+
+            assertContains(swift, "public extension AppError {\n    var errorCode: Int {\n        Int(sealedValue.errorCode)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == AppError {\n    var codeOrZero: Int {\n        Int(ExtensionsKt.codeOrZero(self?.sealedValue))\n    }\n}")
+            assertContains(swift, "public extension AppError {\n    func formatMessage(verbose: Bool = false) -> String {\n        sealedValue.formatMessage(verbose: verbose)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == AppError {\n    func message(defaultingTo fallback: String) -> String {\n        ExtensionsKt.messageOr(self?.sealedValue, fallback: fallback)\n    }\n}")
+
+            // 3. Primitives & String
+            assertContains(swift, "public extension String {\n    var isSlug: Bool {\n        ExtensionsKt.isSlug(self)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == String {\n    var orEmptyLabel: String {\n        ExtensionsKt.orEmptyLabel(self)\n    }\n}")
+            assertContains(swift, "public extension String {\n    func slugified(_ separator: String = \"-\") -> String {\n        ExtensionsKt.toSlug(self, separator: separator)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == String {\n    func orFallback(_ fallback: String) -> String {\n        ExtensionsKt.orDefault(self, fallback: fallback)\n    }\n}")
+
+            assertContains(swift, "public extension Int32 {\n    var isEven: Bool {\n        ExtensionsKt.isEven(self)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Int32 {\n    var orZeroInt: Int32 {\n        ExtensionsKt.orZeroInt(self.map { KotlinInt(int: \$0) })\n    }\n}")
+            assertContains(swift, "public extension Int {\n    func clamped(max: Int) -> Int {\n        Int(ExtensionsKt.clamped(Int64(self), max: Int64(max)))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Int {\n    var orZeroLong: Int {\n        Int(ExtensionsKt.orZeroLong(self.map { KotlinLong(longLong: Int64(\$0)) }))\n    }\n}")
+            assertContains(swift, "public extension Bool {\n    var yesNo: String {\n        ExtensionsKt.yesNo(self)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Bool {\n    var orFalse: Bool {\n        ExtensionsKt.orFalse(self.map { KotlinBoolean(bool: \$0) })\n    }\n}")
+            assertContains(swift, "public extension Double {\n    func roundedTo(digits: Int32) -> Double {\n        ExtensionsKt.roundedTo(self, digits: digits)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Double {\n    var orZeroDouble: Double {\n        ExtensionsKt.orZeroDouble(self.map { KotlinDouble(double: \$0) })\n    }\n}")
+
+            // 4. Foundation types
+            assertContains(swift, "public extension Date {\n    var epochSec: Int {\n        Int(KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: self).epochSec)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Date {\n    var orEpoch: Date {\n        KotlinSwiftFoundationBridge.shared.instantToNSDate(instant: ExtensionsKt.orEpoch(self.map { KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: \$0) }))\n    }\n}")
+            assertContains(swift, "public extension Date {\n    func isAfter(_ other: Date) -> Bool {\n        KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: self).after(other: KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: other))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Date {\n    func formatted(orFallback fallback: String) -> String {\n        ExtensionsKt.formatOr(self.map { KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: \$0) }, fallback: fallback)\n    }\n}")
+
+            assertContains(swift, "public extension UUID {\n    var shortTag: String {\n        KotlinSwiftFoundationBridge.shared.nsUUIDToUuid(uuid: self).shortTag\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == UUID {\n    func orRandom() -> UUID {\n        KotlinSwiftFoundationBridge.shared.uuidToNSUUID(uuid: ExtensionsKt.orRandom(self.map { KotlinSwiftFoundationBridge.shared.nsUUIDToUuid(uuid: \$0) }))\n    }\n}")
+
+            assertContains(swift, "public extension TimeInterval {\n    var isPositiveSec: Bool {\n        ExtensionsKt.isPositiveSec(KotlinSwiftFoundationBridge.shared.secondsToDuration(seconds: self))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == TimeInterval {\n    var orZeroSec: TimeInterval {\n        KotlinSwiftFoundationBridge.shared.durationToSeconds(duration: ExtensionsKt.orZeroSec(self.map { KotlinSwiftFoundationBridge.shared.secondsToBoxedDuration(seconds: \$0) }))\n    }\n}")
+
+            assertContains(swift, "public extension Data {\n    func toHex() -> String {\n        KotlinSwiftFoundationBridge.shared.nsDataToByteArray(data: self).toHex()\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Data {\n    func orEmptyHex() -> String {\n        ExtensionsKt.orEmptyHex(self.map { KotlinSwiftFoundationBridge.shared.nsDataToByteArray(data: \$0) })\n    }\n}")
+
+            assertContains(swift, "public extension DateComponents {\n    var isWeekend: Bool {\n        KotlinSwiftFoundationBridge.shared.nsDateComponentsToLocalDate(components: self).isWeekend\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == DateComponents {\n    var orDefaultDate: DateComponents {\n        KotlinSwiftFoundationBridge.shared.localDateToNSDateComponents(date: ExtensionsKt.orDefaultDate(self.map { KotlinSwiftFoundationBridge.shared.nsDateComponentsToLocalDate(components: \$0) }))\n    }\n}")
+
+            assertContains(swift, "public extension TimeZone {\n    var displayCode: String {\n        KotlinSwiftFoundationBridge.shared.nsTimeZoneToTimeZone(timeZone: self).displayCode\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == TimeZone {\n    func orUtc() -> TimeZone {\n        KotlinSwiftFoundationBridge.shared.timeZoneToNSTimeZone(timeZone: ExtensionsKt.orUtc(self.map { KotlinSwiftFoundationBridge.shared.nsTimeZoneToTimeZone(timeZone: \$0) }))\n    }\n}")
+
+            // Foundation bridge generated on-demand with all used Foundation types
+            assertContains(foundationBridge, "nsDateToInstant")
+            assertContains(foundationBridge, "nsUUIDToUuid")
+            assertContains(foundationBridge, "secondsToDuration")
+            assertContains(foundationBridge, "nsDataToByteArray")
+            assertContains(foundationBridge, "nsDateComponentsToLocalDate")
+            assertContains(foundationBridge, "nsTimeZoneToTimeZone")
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `validates SwiftName on non-suspend and suspend extension functions`() {
+        val root = Files.createTempDirectory("kss-ext-swiftname-invalid")
+        try {
+            val srcDir = root.resolve("src").createDirectories()
+            srcDir.resolve("BadExt.kt").writeText(
+                """
+                package com.example.badext
+
+                annotation class SwiftName(val value: String)
+
+                @SwiftName("wrongArity(_:_:)")
+                fun String.onlyOne(a: Int): String = this
+
+                @SwiftName("privateExt()")
+                private fun String?.hidden(): String = ""
+
+                @SwiftName("badSuspend(_:)")
+                suspend fun Int?.zeroArgSuspend(): Int = 0
+                """.trimIndent(),
+            )
+
+            val ex = assertFailsWith<SwiftNameValidationException> {
+                SwiftSupportPipeline(testSettings(generateSwift = false)).run(root)
+            }
+            val msg = ex.message.orEmpty()
+            assertContains(msg, "String.onlyOne")
+            assertContains(msg, "specifies 2 parameter label(s), but Kotlin function has 1 parameter(s)")
+            assertContains(msg, "String.hidden")
+            assertContains(msg, "function must be public")
+            assertContains(msg, "Int.zeroArgSuspend")
+            assertContains(msg, "specifies 1 parameter label(s), but Kotlin function has 0 parameter(s)")
+        } finally {
+            root.toFile().deleteRecursively()
         }
     }
 

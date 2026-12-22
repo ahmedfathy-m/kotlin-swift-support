@@ -344,6 +344,183 @@ class SuspendFunctionGeneratorTest {
         }
     }
 
+    @Test
+    fun `bridges top-level suspend extensions across enums, sealed enums, primitives, and Foundation types with nullable receivers and SwiftName`() {
+        val root = Files.createTempDirectory("kss-suspend-extensions")
+        try {
+            val srcDir = root.resolve("src").createDirectories()
+            val kotlinGenDir = root.resolve("kotlin-gen").createDirectories()
+
+            srcDir.resolve("SuspendExt.kt").writeText(
+                """
+                package com.example.sext
+
+                import com.fathy.kotlinswiftsupport.annotations.SwiftEnumRepresentable
+                import kotlin.time.Duration
+                import kotlin.time.Instant
+                import kotlin.uuid.Uuid
+                import kotlinx.datetime.LocalDate
+                import kotlinx.datetime.TimeZone
+
+                annotation class SwiftName(val value: String)
+
+                enum class TicketStatus {
+                    ACTIVE,
+                    USED,
+                }
+
+                @SwiftEnumRepresentable
+                sealed interface LoadResult<out T> {
+                    data object Idle : LoadResult<Nothing>
+                    data class Ok<T>(val value: T) : LoadResult<T>
+                }
+
+                @SwiftEnumRepresentable
+                sealed class AppError {
+                    data object Network : AppError()
+                }
+
+                // 1. Kotlin enum class
+                suspend fun TicketStatus.fetchDescription(): String = name
+                @SwiftName("description(orDefault:)")
+                suspend fun TicketStatus?.fetchDescriptionOr(fallback: String): String = this?.name ?: fallback
+
+                // 2. Sealed interface & sealed class
+                suspend fun LoadResult<*>.refreshAsync(): Boolean = true
+                suspend fun LoadResult<*>?.retryIfMissing(): Boolean = this == null
+                suspend fun AppError.reportAsync(): Boolean = true
+                @SwiftName("recover(with:)")
+                suspend fun AppError?.recoverWith(code: Long): Boolean = true
+
+                // 3. Primitives & String
+                @SwiftName("lookup(_:)")
+                suspend fun String.fetchScore(limit: Int = 5): Long = 1L
+                @SwiftName("lookupOrFallback(_:)")
+                suspend fun String?.fetchScoreOr(fallback: Long): Long = fallback
+                suspend fun Long.loadItemName(): String = ""
+                suspend fun Long?.loadItemNameOr(fallback: String): String = fallback
+                suspend fun Int?.fetchOrZero(): Int = this ?: 0
+
+                // 4. Foundation types
+                suspend fun Instant.formatRemote(): String = ""
+                @SwiftName("resolve(orFallback:)")
+                suspend fun Instant?.resolveRemote(fallback: String): String = fallback
+                suspend fun Uuid.resolveUser(): String = ""
+                suspend fun Uuid?.resolveUserOrNull(): String? = null
+                suspend fun Duration.sleepAndTag(): String = ""
+                suspend fun Duration?.orDefaultAsync(): Duration = TODO()
+                suspend fun ByteArray.uploadAsync(): Boolean = true
+                suspend fun ByteArray?.uploadOrSkip(): Boolean = false
+                suspend fun LocalDate.fetchSchedule(): List<String> = emptyList()
+                suspend fun TimeZone.fetchOffset(): Int = 0
+                """.trimIndent(),
+            )
+
+            SwiftSupportPipeline(testSettings()).run(root, kotlinGeneratedDir = kotlinGenDir)
+
+            val swift = root.resolve("generated/KotlinSuspendFunctions.swift").readText()
+            val kotlinBridge = kotlinGenDir.resolve("KotlinSwiftSuspendBridge.kt").readText()
+            val foundationBridge = kotlinGenDir.resolve("KotlinSwiftFoundationBridge.kt").readText()
+
+            // 1. Kotlin enum class (non-null + nullable)
+            assertContains(swift, "public extension TicketStatus {")
+            assertContains(swift, "func fetchDescription(isolation: isolated (any Actor)? = #isolation) async throws -> String {")
+            assertContains(swift, "kssReceiver_: self.kotlinValue,")
+            assertContains(swift, "public extension Optional where Wrapped == TicketStatus {")
+            assertContains(swift, "func description(orDefault fallback: String, isolation: isolated (any Actor)? = #isolation) async throws -> String {")
+            assertContains(swift, "kssReceiver_: self?.kotlinValue,")
+
+            // 2. Sealed interface & sealed class (non-null + nullable)
+            assertContains(swift, "public extension LoadResult {")
+            assertContains(swift, "func refreshAsync(isolation: isolated (any Actor)? = #isolation) async throws -> Bool {")
+            assertContains(swift, "public extension Optional where Wrapped: Sealed, Wrapped.SealedType == any __LoadResult {")
+            assertContains(swift, "func retryIfMissing(isolation: isolated (any Actor)? = #isolation) async throws -> Bool {")
+            assertContains(swift, "kssReceiver_: self?.sealedValue,")
+            assertContains(swift, "public extension AppError {")
+            assertContains(swift, "func reportAsync(isolation: isolated (any Actor)? = #isolation) async throws -> Bool {")
+            assertContains(swift, "public extension Optional where Wrapped == AppError {")
+            assertContains(swift, "func recover(with code: Int, isolation: isolated (any Actor)? = #isolation) async throws -> Bool {")
+
+            // 3. Primitives & String (non-null + nullable)
+            assertContains(swift, "public extension String {")
+            assertContains(swift, "func lookup(_ limit: Int32 = 5, isolation: isolated (any Actor)? = #isolation) async throws -> Int {")
+            assertContains(swift, "public extension Optional where Wrapped == String {")
+            assertContains(swift, "func lookupOrFallback(_ fallback: Int, isolation: isolated (any Actor)? = #isolation) async throws -> Int {")
+            assertContains(swift, "public extension Int {")
+            assertContains(swift, "func loadItemName(isolation: isolated (any Actor)? = #isolation) async throws -> String {")
+            assertContains(swift, "kssReceiver_: Int64(self),")
+            assertContains(swift, "public extension Optional where Wrapped == Int {")
+            assertContains(swift, "kssReceiver_: self.map { KotlinLong(longLong: Int64(\$0)) },")
+            assertContains(swift, "public extension Optional where Wrapped == Int32 {")
+            assertContains(swift, "kssReceiver_: self.map { KotlinInt(int: \$0) },")
+
+            // 4. Foundation types (non-null + nullable)
+            assertContains(swift, "public extension Date {")
+            assertContains(swift, "func formatRemote(isolation: isolated (any Actor)? = #isolation) async throws -> String {")
+            assertContains(swift, "kssReceiver_: KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: self),")
+            assertContains(swift, "public extension Optional where Wrapped == Date {")
+            assertContains(swift, "func resolve(orFallback fallback: String, isolation: isolated (any Actor)? = #isolation) async throws -> String {")
+            assertContains(swift, "kssReceiver_: self.map { KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: \$0) },")
+
+            assertContains(swift, "public extension UUID {")
+            assertContains(swift, "func resolveUser(isolation: isolated (any Actor)? = #isolation) async throws -> String {")
+            assertContains(swift, "public extension Optional where Wrapped == UUID {")
+            assertContains(swift, "func resolveUserOrNull(isolation: isolated (any Actor)? = #isolation) async throws -> String? {")
+
+            assertContains(swift, "public extension TimeInterval {")
+            assertContains(swift, "func sleepAndTag(isolation: isolated (any Actor)? = #isolation) async throws -> String {")
+            assertContains(swift, "public extension Optional where Wrapped == TimeInterval {")
+            assertContains(swift, "func orDefaultAsync(isolation: isolated (any Actor)? = #isolation) async throws -> TimeInterval {")
+
+            assertContains(swift, "public extension Data {")
+            assertContains(swift, "func uploadAsync(isolation: isolated (any Actor)? = #isolation) async throws -> Bool {")
+            assertContains(swift, "public extension Optional where Wrapped == Data {")
+            assertContains(swift, "func uploadOrSkip(isolation: isolated (any Actor)? = #isolation) async throws -> Bool {")
+
+            assertContains(swift, "public extension DateComponents {")
+            assertContains(swift, "func fetchSchedule(isolation: isolated (any Actor)? = #isolation) async throws -> [String] {")
+            assertContains(swift, "public extension TimeZone {")
+            assertContains(swift, "func fetchOffset(isolation: isolated (any Actor)? = #isolation) async throws -> Int32 {")
+
+            // Kotlin bridge imports and receiver types
+            assertContains(kotlinBridge, "import com.example.sext.fetchDescription")
+            assertContains(kotlinBridge, "import com.example.sext.fetchDescriptionOr")
+            assertContains(kotlinBridge, "import com.example.sext.fetchScore")
+            assertContains(kotlinBridge, "import com.example.sext.formatRemote")
+            assertContains(kotlinBridge, "kssReceiver_: com.example.sext.TicketStatus,")
+            assertContains(kotlinBridge, "kssReceiver_: com.example.sext.TicketStatus?,")
+            assertContains(kotlinBridge, "kssReceiver_: com.example.sext.LoadResult<*>,")
+            assertContains(kotlinBridge, "kssReceiver_: com.example.sext.LoadResult<*>?,")
+            assertContains(kotlinBridge, "kssReceiver_: com.example.sext.AppError,")
+            assertContains(kotlinBridge, "kssReceiver_: com.example.sext.AppError?,")
+            assertContains(kotlinBridge, "kssReceiver_: String,")
+            assertContains(kotlinBridge, "kssReceiver_: String?,")
+            assertContains(kotlinBridge, "kssReceiver_: Long,")
+            assertContains(kotlinBridge, "kssReceiver_: Long?,")
+            assertContains(kotlinBridge, "kssReceiver_: Int?,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlin.time.Instant,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlin.time.Instant?,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlin.uuid.Uuid,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlin.uuid.Uuid?,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlin.time.Duration,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlin.time.Duration?,")
+            assertContains(kotlinBridge, "kssReceiver_: ByteArray,")
+            assertContains(kotlinBridge, "kssReceiver_: ByteArray?,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlinx.datetime.LocalDate,")
+            assertContains(kotlinBridge, "kssReceiver_: kotlinx.datetime.TimeZone,")
+
+            // Foundation bridge generated on demand
+            assertContains(foundationBridge, "nsDateToInstant")
+            assertContains(foundationBridge, "nsUUIDToUuid")
+            assertContains(foundationBridge, "secondsToDuration")
+            assertContains(foundationBridge, "nsDataToByteArray")
+            assertContains(foundationBridge, "nsDateComponentsToLocalDate")
+            assertContains(foundationBridge, "nsTimeZoneToTimeZone")
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     private fun testSettings(
         flowsEnabled: Boolean = false,
         suspendEnabled: Boolean = true,

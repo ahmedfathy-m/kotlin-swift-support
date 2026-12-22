@@ -711,6 +711,15 @@ class SwiftSupportPipeline(
         }
 
         if (cleanNamingEnabled && settings.cleanNaming.bridgeTopLevel && cleanNamingResult.topLevelFiles.isNotEmpty()) {
+            val kotlinEnumSwiftNames = filteredEnums.associate { decl ->
+                val exported = KotlinObjCNaming.exportedTypeName(decl.enclosingNames, decl.simpleName)
+                val suffix = when {
+                    settings.enums.enumSuffix.isNotEmpty() -> settings.enums.enumSuffix
+                    hideEnums -> ""
+                    else -> "Enum"
+                }
+                decl.fqName to (customTypeNames[decl.fqName] ?: "$exported$suffix")
+            }
             val topLevelFile = TopLevelGenerator(
                 objcPrefix = objcPrefix,
                 bitSize = bitSize,
@@ -721,7 +730,12 @@ class SwiftSupportPipeline(
             ).generate(
                 files = cleanNamingResult.topLevelFiles
                     .map { it.withoutClaimedMembers(resultThrowsClaims) }
-                    .filter { it.functions.isNotEmpty() || it.properties.isNotEmpty() || it.extensionProperties.isNotEmpty() },
+                    .filter {
+                        it.functions.isNotEmpty() ||
+                            it.properties.isNotEmpty() ||
+                            it.extensionProperties.isNotEmpty() ||
+                            it.extensionFunctions.isNotEmpty()
+                    },
                 hierarchies = filteredHierarchies,
                 interfaceNames = parsedSealed.interfaceNames,
                 hiddenSealedEnumMap = hiddenSealedEnumMap,
@@ -732,6 +746,8 @@ class SwiftSupportPipeline(
                 usedFoundationTypes = usedFoundationTypes,
                 valueClassMap = valueClassMap,
                 kdoc = kdocIndex,
+                kotlinEnums = filteredEnums,
+                kotlinEnumSwiftNames = kotlinEnumSwiftNames,
             )
             if (topLevelFile != null) {
                 generated += topLevelFile

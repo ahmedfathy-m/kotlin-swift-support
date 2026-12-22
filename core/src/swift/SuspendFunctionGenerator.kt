@@ -7,6 +7,7 @@ import com.fathy.kotlinswiftsupport.model.FlowKind
 import com.fathy.kotlinswiftsupport.model.KDocIndex
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
 import com.fathy.kotlinswiftsupport.model.SealedHierarchy
+import com.fathy.kotlinswiftsupport.model.SealedKind
 import com.fathy.kotlinswiftsupport.model.SuspendEitherStyle
 import com.fathy.kotlinswiftsupport.model.SuspendFunctionDecl
 import com.fathy.kotlinswiftsupport.model.SuspendFunctionOwner
@@ -45,6 +46,17 @@ private data class BridgedSuspendEntry(
     val receiverKotlinType: String?,
     val valueClassSpec: BridgedValueClassSpec? = null,
     val returnBridge: SuspendReturnBridge = SuspendReturnBridge.Standard,
+    val extensionHeaderOverride: String? = null,
+)
+
+private data class ExtensionReceiverSwiftTarget(
+    val markName: String,
+    val extensionHeader: String,
+    val canonicalKey: String,
+    val isNullable: Boolean,
+    val receiverSwiftExpr: String,
+    val receiverKotlinType: String,
+    val foundationKind: FoundationTypeKind? = null,
 )
 
 internal class SuspendFunctionGenerator(
@@ -119,9 +131,31 @@ internal class SuspendFunctionGenerator(
         val bridgedByOwner = linkedMapOf<SuspendFunctionOwner, MutableList<BridgedSuspendEntry>>()
         val allBridgedEntries = mutableListOf<BridgedSuspendEntry>()
         val genericBridgeIds = linkedMapOf<Pair<String, SuspendFunctionDecl>, String>()
+        val emittedExtensionReceiverSigs = mutableSetOf<String>()
 
         for (owner in owners) {
+            val ownerFoundation = ownerFoundationConfig(owner)
+            val extReceiverTarget = if (owner.kind == SuspendOwnerKind.EXTENSION_RECEIVER) {
+                resolveExtensionReceiverTarget(
+                    owner = owner,
+                    scanResult = scanResult,
+                    hierarchies = hierarchies,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    renamedTypeMap = renamedTypeMap,
+                    ownerFoundation = ownerFoundation,
+                    useKotlinxDatetimeInstant = useKotlinxDatetimeInstant,
+                ) ?: continue
+            } else {
+                null
+            }
             val isHiddenSealed = owner.kind == SuspendOwnerKind.SEALED && owner.fqName in hiddenSealedEnumMap
+            if (isHiddenSealed) {
+                val hierarchy = hierarchies.firstOrNull { it.fqName == owner.fqName }
+                if (hierarchy != null && !SealedEnumGenerator.canConformToSealed(hierarchy)) {
+                    continue
+                }
+            }
             val isHiddenEnum = owner.kind == SuspendOwnerKind.ENUM && owner.fqName in hiddenKotlinEnumMap
             val vcSpec = if (owner.kind == SuspendOwnerKind.VALUE_CLASS) valueClassMap[owner.fqName] else null
 
@@ -130,6 +164,7 @@ internal class SuspendFunctionGenerator(
                 else -> "$objcPrefix${KotlinObjCNaming.exportedTypeName(owner.enclosingNames, owner.simpleName)}"
             }
             val ownerSwiftName = when {
+                extReceiverTarget != null -> extReceiverTarget.markName
                 owner.kind == SuspendOwnerKind.TOP_LEVEL -> owner.facadeClassName
                 isHiddenSealed -> hiddenSealedEnumMap[owner.fqName]!!
                 isHiddenEnum -> hiddenKotlinEnumMap[owner.fqName]!!
@@ -152,6 +187,28 @@ internal class SuspendFunctionGenerator(
             }
 
             for (fn in owner.functions) {
+                if (owner.kind == SuspendOwnerKind.SEALED && !isHiddenSealed && owner.isGeneric && fn.extensionPackageName != null) {
+                    continue
+                }
+                if (extReceiverTarget != null) {
+                    val swiftName = swiftFunctionName(fn, owner)
+                    val sigKey = buildString {
+                        append(extReceiverTarget.canonicalKey)
+                        append(if (extReceiverTarget.isNullable) "?" else "")
+                        append('.')
+                        append(swiftName)
+                        append('(')
+                        fn.params.forEachIndexed { idx, p ->
+                            val label = fn.swiftName?.parameterLabels?.getOrNull(idx) ?: p.name
+                            val pType = mapSwift(p.type, owner, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap)
+                            append("$label:$pType,")
+                        }
+                        append(')')
+                    }
+                    if (!emittedExtensionReceiverSigs.add(sigKey)) continue
+                    extReceiverTarget.foundationKind?.let { usedFoundationTypes?.add(it) }
+                }
+
                 // Always hide the raw Kotlin/Native Obj-C completionHandler method on visible types
                 // (including override subclasses so the unhidden Obj-C overload doesn't leak).
                 // Top-level extension functions live on `*Kt` rather than as instance methods on the receiver.
@@ -192,6 +249,7 @@ internal class SuspendFunctionGenerator(
                 val bridgeId = if (count == 1) baseBridgeId else "${baseBridgeId}_$count"
 
                 val receiverSwiftExpr = when {
+                    extReceiverTarget != null -> extReceiverTarget.receiverSwiftExpr
                     owner.kind == SuspendOwnerKind.TOP_LEVEL -> null
                     isHiddenSealed -> "self.sealedValue"
                     isHiddenEnum -> "self.kotlinValue"
@@ -214,6 +272,7 @@ internal class SuspendFunctionGenerator(
                 }
 
                 val receiverKotlinType = when {
+                    extReceiverTarget != null -> extReceiverTarget.receiverKotlinType
                     owner.kind == SuspendOwnerKind.TOP_LEVEL -> null
                     vcSpec != null -> resolveKotlinType(
                         typeRef = vcSpec.decl.underlyingType,
@@ -247,6 +306,7 @@ internal class SuspendFunctionGenerator(
                     receiverKotlinType = receiverKotlinType,
                     valueClassSpec = vcSpec,
                     returnBridge = returnBridge,
+                    extensionHeaderOverride = extReceiverTarget?.extensionHeader,
                 )
                 bridgedByOwner.getOrPut(owner) { mutableListOf() } += entry
                 allBridgedEntries += entry
@@ -538,6 +598,29 @@ internal class SuspendFunctionGenerator(
                             usedFoundationTypes = usedFoundationTypes,
                         )
                     }
+                }
+                owner.kind == SuspendOwnerKind.EXTENSION_RECEIVER -> {
+                    val header = entries.first().extensionHeaderOverride ?: "public extension $ownerSwiftName"
+                    appendLine("$header {")
+                    for ((index, entry) in entries.withIndex()) {
+                        if (index > 0) appendLine()
+                        appendSwiftFunction(
+                            entry = entry,
+                            indent = "    ",
+                            visibilityPrefix = "",
+                            allowStripDoPrefix = allowStripDoPrefix,
+                            interfaceNames = interfaceNames,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                            renamedTypeMap = renamedTypeMap,
+                            valueClassMap = valueClassMap,
+                            defaultTranslator = defaultTranslator,
+                            ownerFoundation = ownerFoundation,
+                            usedFoundationTypes = usedFoundationTypes,
+                        )
+                    }
+                    appendLine("}")
                 }
                 owner.isGeneric && !owner.isInterface && owner.kind != SuspendOwnerKind.SEALED -> {
                     val protocolName = "_${ownerSwiftName}SuspendRefined"
@@ -1609,6 +1692,150 @@ internal class SuspendFunctionGenerator(
         }
         val nullable = if (typeRef.isNullable) "?" else ""
         return "$resolvedBase$args$nullable"
+    }
+
+    private fun resolveExtensionReceiverTarget(
+        owner: SuspendFunctionOwner,
+        scanResult: SuspendScanResult,
+        hierarchies: List<SealedHierarchy>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        ownerFoundation: FoundationConfig,
+        useKotlinxDatetimeInstant: Boolean,
+    ): ExtensionReceiverSwiftTarget? {
+        val recType = owner.extensionReceiverType ?: return null
+        val baseName = recType.name
+        val isNullable = recType.isNullable
+
+        // 1. Nullable hidden sealed enum receiver (`AppError?`, `LoadingState<*>?`).
+        if (owner.extensionReceiverKind == SuspendOwnerKind.SEALED) {
+            val hierarchy = hierarchies.firstOrNull { it.fqName == baseName } ?: return null
+            if (!hierarchy.isSwiftEnumRepresentable || !SealedEnumGenerator.canConformToSealed(hierarchy)) return null
+            val enumName = hiddenSealedEnumMap[hierarchy.fqName] ?: return null
+            val header = if (!hierarchy.isGeneric) {
+                "public extension Optional where Wrapped == $enumName"
+            } else {
+                val exported = KotlinObjCNaming.exportedTypeName(hierarchy.enclosingNames, hierarchy.simpleName)
+                val hiddenKotlin = "__$exported"
+                val sealedKotlinType = when (hierarchy.kind) {
+                    SealedKind.INTERFACE -> "any $hiddenKotlin"
+                    SealedKind.CLASS -> "$hiddenKotlin<${hierarchy.typeParameters.joinToString(", ") { "AnyObject" }}>"
+                }
+                "public extension Optional where Wrapped: Sealed, Wrapped.SealedType == $sealedKotlinType"
+            }
+            val kotlinType = if (hierarchy.isGeneric) {
+                "${hierarchy.fqName}<${hierarchy.typeParameters.joinToString(", ") { "*" }}>?"
+            } else {
+                "${hierarchy.fqName}?"
+            }
+            return ExtensionReceiverSwiftTarget(
+                markName = "$enumName?",
+                extensionHeader = header,
+                canonicalKey = enumName,
+                isNullable = true,
+                receiverSwiftExpr = "self?.sealedValue",
+                receiverKotlinType = kotlinType,
+            )
+        }
+
+        // 2. Nullable Kotlin `enum class` receiver (`TicketStatus?`).
+        if (owner.extensionReceiverKind == SuspendOwnerKind.ENUM) {
+            val hiddenEnumName = hiddenKotlinEnumMap[baseName]
+            if (hiddenEnumName != null) {
+                return ExtensionReceiverSwiftTarget(
+                    markName = "$hiddenEnumName?",
+                    extensionHeader = "public extension Optional where Wrapped == $hiddenEnumName",
+                    canonicalKey = hiddenEnumName,
+                    isNullable = true,
+                    receiverSwiftExpr = "self?.kotlinValue",
+                    receiverKotlinType = "$baseName?",
+                )
+            }
+            val exported = KotlinObjCNaming.exportedTypeName(owner.enclosingNames, owner.simpleName.removeSuffix("Opt"))
+            val swiftName = renamedTypeMap[baseName] ?: exported
+            return ExtensionReceiverSwiftTarget(
+                markName = "$swiftName?",
+                extensionHeader = "public extension Optional where Wrapped == $swiftName",
+                canonicalKey = swiftName,
+                isNullable = true,
+                receiverSwiftExpr = "self",
+                receiverKotlinType = "$baseName?",
+            )
+        }
+
+        // 3. Built-in primitive / `String` receiver (non-null and nullable).
+        if (baseName == "String") {
+            return ExtensionReceiverSwiftTarget(
+                markName = if (isNullable) "String?" else "String",
+                extensionHeader = if (isNullable) "public extension Optional where Wrapped == String" else "public extension String",
+                canonicalKey = "String",
+                isNullable = isNullable,
+                receiverSwiftExpr = "self",
+                receiverKotlinType = if (isNullable) "String?" else "String",
+            )
+        }
+        if (baseName == "Char") {
+            if (isNullable) return null
+            return ExtensionReceiverSwiftTarget(
+                markName = "unichar",
+                extensionHeader = "public extension unichar",
+                canonicalKey = "unichar",
+                isNullable = false,
+                receiverSwiftExpr = "self",
+                receiverKotlinType = "Char",
+            )
+        }
+        KotlinObjCNaming.primitiveSpec(baseName, bitSize)?.let { spec ->
+            val wrapped = when {
+                refinePrimitives -> spec.swiftType
+                isNullable -> spec.boxedClass
+                else -> spec.objcRawType
+            }
+            val rawExpr = SwiftValueBridge.swiftToKotlinExpr(
+                expr = "self",
+                typeRef = recType,
+                bitSize = bitSize,
+                refinePrimitives = refinePrimitives,
+                hiddenEnumMap = emptyMap(),
+                foundationConfig = ownerFoundation,
+            )
+            return ExtensionReceiverSwiftTarget(
+                markName = if (isNullable) "$wrapped?" else wrapped,
+                extensionHeader = if (isNullable) "public extension Optional where Wrapped == $wrapped" else "public extension $wrapped",
+                canonicalKey = wrapped,
+                isNullable = isNullable,
+                receiverSwiftExpr = rawExpr,
+                receiverKotlinType = "$baseName${if (isNullable) "?" else ""}",
+            )
+        }
+
+        // 4. Foundation-bridged receiver (non-null and nullable).
+        if (ownerFoundation.enabled) {
+            FoundationBridge.specForName(baseName, ownerFoundation.bridgeByteArray)?.let { spec ->
+                val rawExpr = SwiftValueBridge.swiftToKotlinExpr(
+                    expr = "self",
+                    typeRef = recType,
+                    bitSize = bitSize,
+                    refinePrimitives = refinePrimitives,
+                    hiddenEnumMap = emptyMap(),
+                    foundationConfig = ownerFoundation,
+                )
+                val canonical = if (spec.swiftType == "TimeInterval") "Double" else spec.swiftType
+                val kotlinType = resolveKotlinType(recType, owner, scanResult, useKotlinxDatetimeInstant)
+                return ExtensionReceiverSwiftTarget(
+                    markName = if (isNullable) "${spec.swiftType}?" else spec.swiftType,
+                    extensionHeader = if (isNullable) "public extension Optional where Wrapped == ${spec.swiftType}" else "public extension ${spec.swiftType}",
+                    canonicalKey = canonical,
+                    isNullable = isNullable,
+                    receiverSwiftExpr = rawExpr,
+                    receiverKotlinType = kotlinType,
+                    foundationKind = spec.kind,
+                )
+            }
+        }
+
+        return null
     }
 
     private fun ownerFoundationConfig(owner: SuspendFunctionOwner): FoundationConfig =

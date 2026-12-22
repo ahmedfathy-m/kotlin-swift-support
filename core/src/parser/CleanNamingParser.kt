@@ -1,6 +1,7 @@
 package com.fathy.kotlinswiftsupport.parser
 
 import com.fathy.kotlinswiftsupport.model.CleanNamingScanResult
+import com.fathy.kotlinswiftsupport.model.ExtensionFunctionDecl
 import com.fathy.kotlinswiftsupport.model.ExtensionPropertyDecl
 import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
 import com.fathy.kotlinswiftsupport.model.ParsedSwiftFunctionName
@@ -178,6 +179,7 @@ private class SingleFileCleanNamingScanner(
     private val topLevelFunctions = mutableListOf<TopLevelFunctionDecl>()
     private val topLevelProperties = mutableListOf<TopLevelPropertyDecl>()
     private val extensionProperties = mutableListOf<ExtensionPropertyDecl>()
+    private val extensionFunctions = mutableListOf<ExtensionFunctionDecl>()
     private var hasUnbridgedPublicTopLevel = false
     private var swiftNameCount = 0
     private val errors = mutableListOf<SwiftNameValidationError>()
@@ -207,7 +209,7 @@ private class SingleFileCleanNamingScanner(
         val topLevelFile = if (bridgeTopLevel &&
             fileNameStem.isNotEmpty() &&
             !isExcluded(fileNameStem, facadeClassName, if (packageName.isEmpty()) facadeClassName else "$packageName.$facadeClassName") &&
-            (topLevelFunctions.isNotEmpty() || topLevelProperties.isNotEmpty() || extensionProperties.isNotEmpty())
+            (topLevelFunctions.isNotEmpty() || topLevelProperties.isNotEmpty() || extensionProperties.isNotEmpty() || extensionFunctions.isNotEmpty())
         ) {
             TopLevelFileDecl(
                 sourcePath = sourcePath,
@@ -217,6 +219,7 @@ private class SingleFileCleanNamingScanner(
                 properties = topLevelProperties,
                 hasUnbridgedPublicMembers = hasUnbridgedPublicTopLevel,
                 extensionProperties = extensionProperties,
+                extensionFunctions = extensionFunctions,
                 wildcardImports = wildcardImports.toSet(),
             )
         } else {
@@ -331,10 +334,12 @@ private class SingleFileCleanNamingScanner(
         val isInline = "inline" in modifiers
         val isExpect = "expect" in modifiers
         val isOperatorOrInfix = "operator" in modifiers || "infix" in modifiers
+        val typeParamsStart = idx
         val isGenericFun = current().kind == TokenKind.LT
         if (isGenericFun) skipBalanced(TokenKind.LT, TokenKind.GT)
+        val typeParamTokens = tokens.subList(typeParamsStart, idx)
 
-        // Extension function (`fun Foo.bar(...)` or `fun <T> Foo<T>.bar(...)`)
+        // Extension function (`fun Foo.bar(...)`, `fun Foo?.bar(...)`, or `fun <T> Foo<T>.bar(...)`)
         if (current().kind != TokenKind.IDENTIFIER ||
             peek(1).kind == TokenKind.DOT ||
             peek(1).kind == TokenKind.LT ||
@@ -342,27 +347,38 @@ private class SingleFileCleanNamingScanner(
         ) {
             if (isPublic) hasUnbridgedPublicTopLevel = true
             val extHeader = parseExtensionReceiverAndName()
-            if (swiftNameAnn != null) {
-                swiftNameCount++
-                if (extHeader == null || current().kind != TokenKind.LPAREN) {
+            if (extHeader == null || current().kind != TokenKind.LPAREN) {
+                if (swiftNameAnn != null) {
+                    swiftNameCount++
                     errors += SwiftNameValidationError(
                         sourcePath = sourcePath,
                         line = startLine,
                         targetName = "<extension function>",
-                        reason = "@SwiftName is not supported on extension functions",
+                        reason = "@SwiftName could not parse extension function declaration",
                     )
-                    skipRestOfFunction()
-                    return
                 }
-                val (receiverBaseName, receiverIsNullable, extFunName) = extHeader
-                val extParams = parseFunctionParams()
                 skipRestOfFunction()
+                return
+            }
+            val (receiverBaseName, receiverArgs, receiverIsNullable, extFunName) = extHeader
+            val extParams = parseFunctionParams()
+            val extReturnType = if (current().kind == TokenKind.COLON) {
+                advance()
+                parseTypeRef()
+            } else {
+                null
+            }
+            val hasWhereClause = checkIdentifier("where")
+            val isExprBodyWithoutReturnType = extReturnType == null && current().kind == TokenKind.EQUALS
+            skipRestOfFunction()
+
+            var parsedCustomName: ParsedSwiftFunctionName? = null
+            if (swiftNameAnn != null) {
+                swiftNameCount++
                 val unbridgeableReason = when {
                     !isPublic -> "function must be public (found: ${visibilityOf(modifiers).name.lowercase()})"
-                    !isSuspend -> "@SwiftName is not supported on extension functions"
-                    !allowSuspendSwiftName -> "@SwiftName is not supported on suspend functions"
+                    isSuspend && !allowSuspendSwiftName -> "@SwiftName is not supported on suspend functions"
                     isInline -> "@SwiftName is not supported on inline functions"
-                    receiverIsNullable -> "@SwiftName is not supported on nullable-receiver extension functions"
                     else -> null
                 }
                 if (unbridgeableReason != null) {
@@ -377,17 +393,49 @@ private class SingleFileCleanNamingScanner(
                         "$receiverBaseName.$extFunName",
                         "@SwiftName requires a string literal argument",
                     )
-                } else {
-                    val (parsed, err) = CleanNamingParser.parseAndValidateFunctionName(raw, extParams.size)
-                    if (err != null) {
-                        errors += SwiftNameValidationError(sourcePath, startLine, "$receiverBaseName.$extFunName", err)
-                    } else if (parsed != null) {
-                        extensionSuspendFunctionRenames["$fileNameStem:$receiverBaseName" to extFunName] = parsed
-                    }
+                    return
+                }
+                val (parsed, err) = CleanNamingParser.parseAndValidateFunctionName(raw, extParams.size)
+                if (err != null) {
+                    errors += SwiftNameValidationError(sourcePath, startLine, "$receiverBaseName.$extFunName", err)
+                    return
+                }
+                parsedCustomName = parsed
+            }
+
+            if (isSuspend) {
+                if (parsedCustomName != null) {
+                    val receiverKey = if (receiverIsNullable) "$receiverBaseName?" else receiverBaseName
+                    extensionSuspendFunctionRenames["$fileNameStem:$receiverKey" to extFunName] = parsedCustomName
                 }
                 return
             }
-            skipRestOfFunction()
+
+            if (!isPublic || isInline || isExpect || isOperatorOrInfix || isExprBodyWithoutReturnType) return
+            if (typeParamTokens.any { it.kind == TokenKind.COLON } || hasWhereClause) return
+            val typeParams = typeParamTokens.filter { it.kind == TokenKind.IDENTIFIER }.map { it.text }.toSet()
+            val appliesToAllReceivers = receiverArgs.all { it.isStarProjection || (it.name in typeParams && !it.isNullable) } &&
+                receiverArgs.filterNot { it.isStarProjection }.let { args -> args.distinctBy { it.name }.size == args.size } &&
+                typeParams.all { tp -> receiverArgs.any { !it.isStarProjection && it.name == tp } }
+            if (!appliesToAllReceivers) return
+            if (extReturnType != null && (isFlowOrFunction(extReturnType) || extReturnType.isStarProjection || KotlinObjCNaming.containsTypeParam(extReturnType, typeParams))) return
+            if (extParams.any { isFlowOrFunction(it.type) || it.type.isStarProjection || KotlinObjCNaming.containsTypeParam(it.type, typeParams) }) return
+
+            val fqExtFun = if (packageName.isEmpty()) extFunName else "$packageName.$extFunName"
+            if (isExcluded(extFunName, "$receiverBaseName.$extFunName", fqExtFun)) return
+
+            val receiverParts = receiverBaseName.split('.')
+            extensionFunctions += ExtensionFunctionDecl(
+                receiverName = receiverBaseName,
+                importedReceiverFqName = imports[receiverParts.first()]?.let {
+                    (listOf(it) + receiverParts.drop(1)).joinToString(".")
+                },
+                receiverIsNullable = receiverIsNullable,
+                name = extFunName,
+                params = extParams,
+                returnType = extReturnType?.takeUnless { it.name == "Unit" && !it.isNullable },
+                swiftName = parsedCustomName,
+            )
             return
         }
 
@@ -508,24 +556,48 @@ private class SingleFileCleanNamingScanner(
         val typeParamsStart = idx
         if (current().kind == TokenKind.LT) skipBalanced(TokenKind.LT, TokenKind.GT)
         val typeParamTokens = tokens.subList(typeParamsStart, idx)
-        // Extension property (`val Foo.bar: String`)
-        if (current().kind != TokenKind.IDENTIFIER || peek(1).kind == TokenKind.DOT || peek(1).kind == TokenKind.LT) {
+        // Extension property (`val Foo.bar: String`, `val Foo?.bar: String`)
+        if (current().kind != TokenKind.IDENTIFIER ||
+            peek(1).kind == TokenKind.DOT ||
+            peek(1).kind == TokenKind.LT ||
+            peek(1).kind == TokenKind.QUESTION
+        ) {
             // The receiver's `*Kt` facade stays visible: extensions on types that aren't Swift enums are only there.
             if (isPublic) hasUnbridgedPublicTopLevel = true
-            if (swiftNameAnn != null) {
-                errors += SwiftNameValidationError(
-                    sourcePath,
-                    startLine,
-                    "<extension property>",
-                    "@SwiftName is not supported on extension properties",
-                )
-            }
             val property = parseExtensionProperty(typeParamTokens)
             skipRestOfProperty()
+            var customPropName: String? = null
+            if (swiftNameAnn != null) {
+                swiftNameCount++
+                val target = property?.let { "${it.receiverName}.${it.name}" } ?: "<extension property>"
+                val raw = swiftNameAnn.stringArg
+                when {
+                    !isPublic -> errors += SwiftNameValidationError(
+                        sourcePath,
+                        startLine,
+                        target,
+                        "property must be public (found: ${visibilityOf(modifiers).name.lowercase()})",
+                    )
+                    raw == null -> errors += SwiftNameValidationError(
+                        sourcePath,
+                        startLine,
+                        target,
+                        "@SwiftName requires a string literal argument",
+                    )
+                    else -> {
+                        val err = CleanNamingParser.validateSimpleIdentifier(raw)
+                        if (err != null) {
+                            errors += SwiftNameValidationError(sourcePath, startLine, target, err)
+                        } else {
+                            customPropName = raw.trim()
+                        }
+                    }
+                }
+            }
             if (property != null && isPublic && !isVar && !isExpect) {
                 val fqProp = if (packageName.isEmpty()) property.name else "$packageName.${property.name}"
                 if (!isExcluded(property.name, "${property.receiverName}.${property.name}", fqProp)) {
-                    extensionProperties += property
+                    extensionProperties += if (customPropName != null) property.copy(swiftName = customPropName) else property
                 }
             }
             return
@@ -600,8 +672,8 @@ private class SingleFileCleanNamingScanner(
     }
 
     /**
-     * Reads `Receiver<*>.name: Type`. Returns `null` unless it applies to every instantiation of a non-null
-     * receiver and has an explicit type that doesn't depend on the receiver's type arguments.
+     * Reads `Receiver<*>.name: Type` or `Receiver?.name: Type`. Returns `null` unless it applies to every
+     * instantiation of the receiver and has an explicit type that doesn't depend on the receiver's type arguments.
      */
     private fun parseExtensionProperty(typeParamTokens: List<Token>): ExtensionPropertyDecl? {
         // A bounded type parameter (`<T : Foo>`) restricts the receiver.
@@ -610,6 +682,7 @@ private class SingleFileCleanNamingScanner(
 
         val parts = mutableListOf<String>()
         var receiverArgs = emptyList<KotlinTypeRef>()
+        var receiverIsNullable = false
         while (current().kind == TokenKind.IDENTIFIER) {
             parts += current().text
             advance()
@@ -621,8 +694,14 @@ private class SingleFileCleanNamingScanner(
                     args += parseTypeRef() ?: return null
                     if (current().kind == TokenKind.COMMA) advance()
                 }
-                advance()
+                if (current().kind == TokenKind.GT) advance()
                 receiverArgs = args
+            }
+            if (current().kind == TokenKind.QUESTION) {
+                while (current().kind == TokenKind.QUESTION) {
+                    receiverIsNullable = true
+                    advance()
+                }
             }
             if (current().kind != TokenKind.DOT) break
             advance()
@@ -641,6 +720,7 @@ private class SingleFileCleanNamingScanner(
         return ExtensionPropertyDecl(
             receiverName = receiver.joinToString("."),
             importedReceiverFqName = imports[receiver.first()]?.let { (listOf(it) + receiver.drop(1)).joinToString(".") },
+            receiverIsNullable = receiverIsNullable,
             name = parts.last(),
             type = type,
         )
@@ -1139,20 +1219,33 @@ private class SingleFileCleanNamingScanner(
         }
     }
 
-    private fun parseExtensionReceiverAndName(): Triple<String, Boolean, String>? {
+    private data class ParsedExtensionFunHeader(
+        val receiverName: String,
+        val receiverArgs: List<KotlinTypeRef>,
+        val receiverIsNullable: Boolean,
+        val funName: String,
+    )
+
+    private fun parseExtensionReceiverAndName(): ParsedExtensionFunHeader? {
         if (current().kind != TokenKind.IDENTIFIER) return null
         val nameParts = mutableListOf<String>()
+        val typeArgs = mutableListOf<KotlinTypeRef>()
         var isNullable = false
         while (!isAtEnd() && current().kind == TokenKind.IDENTIFIER) {
             if (nameParts.isNotEmpty() && peek(1).kind == TokenKind.LPAREN) {
                 val funName = current().text
                 advance()
-                return Triple(nameParts.joinToString("."), isNullable, funName)
+                return ParsedExtensionFunHeader(nameParts.joinToString("."), typeArgs, isNullable, funName)
             }
             nameParts += current().text
             advance()
             if (current().kind == TokenKind.LT) {
-                skipBalanced(TokenKind.LT, TokenKind.GT)
+                advance() // <
+                while (!isAtEnd() && current().kind != TokenKind.GT) {
+                    typeArgs += parseTypeRef() ?: return null
+                    if (current().kind == TokenKind.COMMA) advance() else break
+                }
+                if (current().kind == TokenKind.GT) advance()
                 while (current().kind == TokenKind.QUESTION) {
                     isNullable = true
                     advance()
@@ -1162,7 +1255,7 @@ private class SingleFileCleanNamingScanner(
                 if (current().kind != TokenKind.IDENTIFIER) return null
                 val funName = current().text
                 advance()
-                return Triple(nameParts.joinToString("."), isNullable, funName)
+                return ParsedExtensionFunHeader(nameParts.joinToString("."), typeArgs, isNullable, funName)
             }
             if (current().kind == TokenKind.QUESTION) {
                 while (current().kind == TokenKind.QUESTION) {
@@ -1174,7 +1267,7 @@ private class SingleFileCleanNamingScanner(
                 if (current().kind != TokenKind.IDENTIFIER) return null
                 val funName = current().text
                 advance()
-                return Triple(nameParts.joinToString("."), isNullable, funName)
+                return ParsedExtensionFunHeader(nameParts.joinToString("."), typeArgs, isNullable, funName)
             }
             if (current().kind == TokenKind.DOT) {
                 advance()

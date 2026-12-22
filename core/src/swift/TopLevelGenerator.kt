@@ -2,8 +2,11 @@ package com.fathy.kotlinswiftsupport.swift
 
 import com.fathy.kotlinswiftsupport.PlatformBitSize
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
+import com.fathy.kotlinswiftsupport.model.ExtensionFunctionDecl
 import com.fathy.kotlinswiftsupport.model.ExtensionPropertyDecl
 import com.fathy.kotlinswiftsupport.model.KDocIndex
+import com.fathy.kotlinswiftsupport.model.KotlinEnumDecl
+import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
 import com.fathy.kotlinswiftsupport.model.ParsedSwiftFunctionName
 import com.fathy.kotlinswiftsupport.model.SealedFunctionParam
 import com.fathy.kotlinswiftsupport.model.SealedHierarchy
@@ -34,10 +37,29 @@ internal class TopLevelGenerator(
         usedFoundationTypes: MutableSet<FoundationTypeKind>? = null,
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
         kdoc: KDocIndex = KDocIndex.EMPTY,
+        kotlinEnums: List<KotlinEnumDecl> = emptyList(),
+        kotlinEnumSwiftNames: Map<String, String> = emptyMap(),
     ): GeneratedSwiftFile? {
-        val extensionsByFile = resolveExtensionProperties(files, hierarchies, hiddenSealedEnumMap)
+        val extPropsByFile = resolveExtensionProperties(
+            files = files,
+            hierarchies = hierarchies,
+            hiddenSealedEnumMap = hiddenSealedEnumMap,
+            kotlinEnums = kotlinEnums,
+            kotlinEnumSwiftNames = kotlinEnumSwiftNames,
+        )
+        val extFunsByFile = resolveExtensionFunctions(
+            files = files,
+            hierarchies = hierarchies,
+            hiddenSealedEnumMap = hiddenSealedEnumMap,
+            kotlinEnums = kotlinEnums,
+            kotlinEnumSwiftNames = kotlinEnumSwiftNames,
+            interfaceNames = interfaceNames,
+            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+            renamedTypeMap = renamedTypeMap,
+            valueClassMap = valueClassMap,
+        )
         val bridgedFiles = files.filter { file ->
-            file.functions.isNotEmpty() || file.properties.isNotEmpty() || file in extensionsByFile
+            file.functions.isNotEmpty() || file.properties.isNotEmpty() || file in extPropsByFile || file in extFunsByFile
         }
         if (bridgedFiles.isEmpty()) return null
 
@@ -142,7 +164,7 @@ internal class TopLevelGenerator(
                     )
                 }
 
-                for (ext in extensionsByFile[file].orEmpty()) {
+                for (ext in extPropsByFile[file].orEmpty()) {
                     appendLine()
                     appendExtensionProperty(
                         ext = ext,
@@ -158,52 +180,321 @@ internal class TopLevelGenerator(
                         kdoc = kdoc,
                     )
                 }
+
+                for (ext in extFunsByFile[file].orEmpty()) {
+                    appendLine()
+                    appendExtensionFunction(
+                        ext = ext,
+                        file = file,
+                        receiver = receiver,
+                        interfaceNames = interfaceNames,
+                        hiddenSealedEnumMap = hiddenSealedEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                        renamedTypeMap = renamedTypeMap,
+                        defaultTranslator = defaultTranslator,
+                        fileFoundation = fileFoundation,
+                        usedFoundationTypes = usedFoundationTypes,
+                        valueClassMap = valueClassMap,
+                        kdoc = kdoc,
+                    )
+                }
             }
         }
 
         return GeneratedSwiftFile(fileName = SWIFT_FILE_NAME, content = content)
     }
 
-    private data class ResolvedExtensionProperty(
-        val prop: ExtensionPropertyDecl,
-        val hierarchy: SealedHierarchy,
-        val enumName: String,
+    private data class ExtensionReceiverTarget(
+        val extensionHeader: String,
+        val canonicalKey: String,
+        val isNullable: Boolean,
+        val rawReceiverExpr: String,
+        val usesObjCCategory: Boolean,
+        val reservedNames: Set<String> = emptySet(),
+        val foundationKind: FoundationTypeKind? = null,
     )
 
+    private data class ResolvedExtensionProperty(
+        val prop: ExtensionPropertyDecl,
+        val target: ExtensionReceiverTarget,
+    )
+
+    private data class ResolvedExtensionFunction(
+        val fn: ExtensionFunctionDecl,
+        val target: ExtensionReceiverTarget,
+    )
+
+    private fun fileFoundationConfig(file: TopLevelFileDecl): FoundationConfig =
+        if (file.fileNameStem in foundationExcludes || file.facadeClassName in foundationExcludes) {
+            FoundationConfig.DISABLED
+        } else {
+            foundationConfig
+        }
+
     /**
-     * Keeps the extension properties whose receiver is a sealed type replaced by a Swift enum: Swift can't reach
-     * those through the hidden Kotlin type. Names that would redeclare an enum case or another property are left out.
+     * Resolves an extension receiver against hidden sealed enums, generated Kotlin enums,
+     * primitive / `String` types, and Foundation-bridged types (both non-null and nullable).
      */
+    private fun resolveExtensionReceiver(
+        receiverName: String,
+        importedReceiverFqName: String?,
+        isNullable: Boolean,
+        file: TopLevelFileDecl,
+        hierarchies: List<SealedHierarchy>,
+        hiddenSealedEnumMap: Map<String, String>,
+        kotlinEnums: List<KotlinEnumDecl>,
+        kotlinEnumSwiftNames: Map<String, String>,
+    ): ExtensionReceiverTarget? {
+        val fileFoundation = fileFoundationConfig(file)
+
+        // 1. Generated Swift enum from `@SwiftEnumRepresentable` sealed class / interface.
+        val hierarchy = resolveSealedReceiver(receiverName, importedReceiverFqName, file.packageName, file.wildcardImports, hierarchies)
+        if (hierarchy != null) {
+            if (!hierarchy.isSwiftEnumRepresentable || !SealedEnumGenerator.canConformToSealed(hierarchy)) return null
+            val enumName = hiddenSealedEnumMap[hierarchy.fqName] ?: return null
+            val reserved = if (isNullable) {
+                emptySet()
+            } else {
+                hierarchy.subtypes.map { KotlinObjCNaming.toSwiftCaseName(it.simpleName) }.toSet() + "sealedValue"
+            }
+            val header = when {
+                !isNullable -> "public extension $enumName"
+                !hierarchy.isGeneric -> "public extension Optional where Wrapped == $enumName"
+                else -> {
+                    val exported = KotlinObjCNaming.exportedTypeName(hierarchy.enclosingNames, hierarchy.simpleName)
+                    val hiddenKotlin = "__$exported"
+                    val sealedKotlinType = when (hierarchy.kind) {
+                        SealedKind.INTERFACE -> "any $hiddenKotlin"
+                        SealedKind.CLASS -> "$hiddenKotlin<${hierarchy.typeParameters.joinToString(", ") { "AnyObject" }}>"
+                    }
+                    "public extension Optional where Wrapped: Sealed, Wrapped.SealedType == $sealedKotlinType"
+                }
+            }
+            return ExtensionReceiverTarget(
+                extensionHeader = header,
+                canonicalKey = enumName,
+                isNullable = isNullable,
+                rawReceiverExpr = if (isNullable) "self?.sealedValue" else "sealedValue",
+                usesObjCCategory = !isNullable && hierarchy.kind == SealedKind.CLASS,
+                reservedNames = reserved,
+            )
+        }
+
+        // 2. Generated Swift enum from Kotlin `enum class`.
+        val kotlinEnum = resolveEnumReceiver(receiverName, importedReceiverFqName, file.packageName, file.wildcardImports, kotlinEnums)
+        if (kotlinEnum != null) {
+            val enumName = kotlinEnumSwiftNames[kotlinEnum.fqName] ?: return null
+            val reserved = if (isNullable) {
+                emptySet()
+            } else {
+                kotlinEnum.entries.map { KotlinObjCNaming.toSwiftEnumCaseName(it.name) }.toSet() +
+                    setOf("kotlinValue", "name", "ordinal") +
+                    kotlinEnum.properties.map { it.name }
+            }
+            val header = if (isNullable) {
+                "public extension Optional where Wrapped == $enumName"
+            } else {
+                "public extension $enumName"
+            }
+            return ExtensionReceiverTarget(
+                extensionHeader = header,
+                canonicalKey = enumName,
+                isNullable = isNullable,
+                rawReceiverExpr = if (isNullable) "self?.kotlinValue" else "kotlinValue",
+                usesObjCCategory = !isNullable,
+                reservedNames = reserved,
+            )
+        }
+
+        // 3. Built-in primitive / `String` types.
+        val effectiveName = importedReceiverFqName ?: receiverName
+        val kotlinStdlibSimple = when {
+            effectiveName.startsWith("kotlin.") && '.' !in effectiveName.removePrefix("kotlin.") ->
+                effectiveName.removePrefix("kotlin.")
+            '.' !in effectiveName -> effectiveName
+            else -> null
+        }
+        if (kotlinStdlibSimple == "String") {
+            return ExtensionReceiverTarget(
+                extensionHeader = if (isNullable) "public extension Optional where Wrapped == String" else "public extension String",
+                canonicalKey = "String",
+                isNullable = isNullable,
+                rawReceiverExpr = "self",
+                usesObjCCategory = false,
+            )
+        }
+        if (kotlinStdlibSimple == "Char") {
+            // `Char?` maps to `Any?` in Swift; extending `Optional where Wrapped == Any` is unsafe.
+            if (isNullable) return null
+            return ExtensionReceiverTarget(
+                extensionHeader = "public extension unichar",
+                canonicalKey = "unichar",
+                isNullable = false,
+                rawReceiverExpr = "self",
+                usesObjCCategory = false,
+            )
+        }
+        if (kotlinStdlibSimple != null) {
+            KotlinObjCNaming.primitiveSpec(kotlinStdlibSimple, bitSize)?.let { spec ->
+                val swiftWrapped = when {
+                    refinePrimitives -> spec.swiftType
+                    isNullable -> spec.boxedClass
+                    else -> spec.objcRawType
+                }
+                val rawExpr = SwiftValueBridge.swiftToKotlinExpr(
+                    expr = "self",
+                    typeRef = KotlinTypeRef(name = kotlinStdlibSimple, isNullable = isNullable),
+                    bitSize = bitSize,
+                    refinePrimitives = refinePrimitives,
+                    hiddenEnumMap = emptyMap(),
+                    foundationConfig = fileFoundation,
+                )
+                return ExtensionReceiverTarget(
+                    extensionHeader = if (isNullable) "public extension Optional where Wrapped == $swiftWrapped" else "public extension $swiftWrapped",
+                    canonicalKey = swiftWrapped,
+                    isNullable = isNullable,
+                    rawReceiverExpr = rawExpr,
+                    usesObjCCategory = false,
+                )
+            }
+        }
+
+        // 4. Foundation-bridged types (`Instant` -> `Date`, `Uuid` -> `UUID`, `Duration` -> `TimeInterval`, `ByteArray` -> `Data`, ...).
+        if (fileFoundation.enabled) {
+            FoundationBridge.specForName(effectiveName, fileFoundation.bridgeByteArray)?.let { spec ->
+                val rawExpr = SwiftValueBridge.swiftToKotlinExpr(
+                    expr = "self",
+                    typeRef = KotlinTypeRef(name = effectiveName, isNullable = isNullable),
+                    bitSize = bitSize,
+                    refinePrimitives = refinePrimitives,
+                    hiddenEnumMap = emptyMap(),
+                    foundationConfig = fileFoundation,
+                )
+                val canonical = if (spec.swiftType == "TimeInterval") "Double" else spec.swiftType
+                return ExtensionReceiverTarget(
+                    extensionHeader = if (isNullable) "public extension Optional where Wrapped == ${spec.swiftType}" else "public extension ${spec.swiftType}",
+                    canonicalKey = canonical,
+                    isNullable = isNullable,
+                    rawReceiverExpr = rawExpr,
+                    usesObjCCategory = !isNullable && !spec.isValueClass,
+                    foundationKind = spec.kind,
+                )
+            }
+        }
+
+        return null
+    }
+
     private fun resolveExtensionProperties(
         files: List<TopLevelFileDecl>,
         hierarchies: List<SealedHierarchy>,
         hiddenSealedEnumMap: Map<String, String>,
+        kotlinEnums: List<KotlinEnumDecl>,
+        kotlinEnumSwiftNames: Map<String, String>,
     ): Map<TopLevelFileDecl, List<ResolvedExtensionProperty>> {
-        val emitted = mutableSetOf<Pair<String, String>>()
+        val emitted = mutableSetOf<Triple<String, Boolean, String>>()
         return files.associateWith { file ->
             file.extensionProperties.mapNotNull { prop ->
-                val hierarchy = resolveReceiver(prop, file.packageName, file.wildcardImports, hierarchies)
-                    ?.takeIf { it.isSwiftEnumRepresentable && SealedEnumGenerator.canConformToSealed(it) }
-                    ?: return@mapNotNull null
-                val enumName = hiddenSealedEnumMap[hierarchy.fqName] ?: return@mapNotNull null
-                val reservedNames = hierarchy.subtypes.map { KotlinObjCNaming.toSwiftCaseName(it.simpleName) } + "sealedValue"
-                val swiftName = KotlinObjCNaming.escapeSwiftIdentifier(prop.name)
-                if (swiftName in reservedNames || !emitted.add(enumName to prop.name)) return@mapNotNull null
-                ResolvedExtensionProperty(prop, hierarchy, enumName)
+                val target = resolveExtensionReceiver(
+                    receiverName = prop.receiverName,
+                    importedReceiverFqName = prop.importedReceiverFqName,
+                    isNullable = prop.receiverIsNullable,
+                    file = file,
+                    hierarchies = hierarchies,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    kotlinEnums = kotlinEnums,
+                    kotlinEnumSwiftNames = kotlinEnumSwiftNames,
+                ) ?: return@mapNotNull null
+                val swiftName = KotlinObjCNaming.escapeSwiftIdentifier(prop.swiftName ?: prop.name)
+                if (swiftName in target.reservedNames || !emitted.add(Triple(target.canonicalKey, target.isNullable, swiftName))) {
+                    return@mapNotNull null
+                }
+                ResolvedExtensionProperty(prop, target)
             }
         }.filterValues { it.isNotEmpty() }
     }
 
-    private fun resolveReceiver(
-        prop: ExtensionPropertyDecl,
+    private fun resolveExtensionFunctions(
+        files: List<TopLevelFileDecl>,
+        hierarchies: List<SealedHierarchy>,
+        hiddenSealedEnumMap: Map<String, String>,
+        kotlinEnums: List<KotlinEnumDecl>,
+        kotlinEnumSwiftNames: Map<String, String>,
+        interfaceNames: Set<String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+    ): Map<TopLevelFileDecl, List<ResolvedExtensionFunction>> {
+        val emitted = mutableSetOf<String>()
+        return files.associateWith { file ->
+            val fileFoundation = fileFoundationConfig(file)
+            file.extensionFunctions.mapNotNull { fn ->
+                val target = resolveExtensionReceiver(
+                    receiverName = fn.receiverName,
+                    importedReceiverFqName = fn.importedReceiverFqName,
+                    isNullable = fn.receiverIsNullable,
+                    file = file,
+                    hierarchies = hierarchies,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    kotlinEnums = kotlinEnums,
+                    kotlinEnumSwiftNames = kotlinEnumSwiftNames,
+                ) ?: return@mapNotNull null
+                val swiftName = KotlinObjCNaming.escapeSwiftIdentifier(fn.swiftName?.baseName ?: fn.name)
+                val sigKey = buildString {
+                    append(target.canonicalKey)
+                    append(if (target.isNullable) "?" else "")
+                    append('.')
+                    append(swiftName)
+                    append('(')
+                    fn.params.forEachIndexed { idx, p ->
+                        val label = fn.swiftName?.parameterLabels?.getOrNull(idx) ?: p.name
+                        val pType = KotlinObjCNaming.mapTypeToSwift(
+                            typeRef = p.type,
+                            parentTypeParamNames = emptySet(),
+                            interfaceNames = interfaceNames,
+                            hiddenSealedEnumMap = hiddenSealedEnumMap,
+                            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                            bitSize = bitSize,
+                            unboxPrimitives = refinePrimitives,
+                            foundationConfig = fileFoundation,
+                            renamedTypeMap = renamedTypeMap,
+                            valueClassMap = valueClassMap,
+                        )
+                        append("$label:$pType,")
+                    }
+                    append(')')
+                }
+                if (!emitted.add(sigKey)) return@mapNotNull null
+                ResolvedExtensionFunction(fn, target)
+            }
+        }.filterValues { it.isNotEmpty() }
+    }
+
+    private fun resolveSealedReceiver(
+        receiverName: String,
+        importedReceiverFqName: String?,
         packageName: String,
         wildcardImports: Set<String>,
         hierarchies: List<SealedHierarchy>,
     ): SealedHierarchy? {
-        prop.importedReceiverFqName?.let { fqName -> return hierarchies.firstOrNull { it.fqName == fqName } }
-        val samePackage = if (packageName.isEmpty()) prop.receiverName else "$packageName.${prop.receiverName}"
-        return hierarchies.firstOrNull { it.fqName == samePackage || it.fqName == prop.receiverName }
-            ?: hierarchies.singleOrNull { it.relativeQualifiedName == prop.receiverName && it.packageName in wildcardImports }
+        importedReceiverFqName?.let { fqName -> return hierarchies.firstOrNull { it.fqName == fqName } }
+        val samePackage = if (packageName.isEmpty()) receiverName else "$packageName.$receiverName"
+        return hierarchies.firstOrNull { it.fqName == samePackage || it.fqName == receiverName }
+            ?: hierarchies.singleOrNull { it.relativeQualifiedName == receiverName && it.packageName in wildcardImports }
+    }
+
+    private fun resolveEnumReceiver(
+        receiverName: String,
+        importedReceiverFqName: String?,
+        packageName: String,
+        wildcardImports: Set<String>,
+        kotlinEnums: List<KotlinEnumDecl>,
+    ): KotlinEnumDecl? {
+        importedReceiverFqName?.let { fqName -> return kotlinEnums.firstOrNull { it.fqName == fqName } }
+        val samePackage = if (packageName.isEmpty()) receiverName else "$packageName.$receiverName"
+        return kotlinEnums.firstOrNull { it.fqName == samePackage || it.fqName == receiverName }
+            ?: kotlinEnums.singleOrNull { it.relativeQualifiedName == receiverName && it.packageName in wildcardImports }
     }
 
     private fun StringBuilder.appendExtensionProperty(
@@ -220,9 +511,12 @@ internal class TopLevelGenerator(
         kdoc: KDocIndex,
     ) {
         val prop = ext.prop
+        val target = ext.target
         if (usedFoundationTypes != null) {
+            target.foundationKind?.let { usedFoundationTypes += it }
             FoundationBridge.collectUsedTypes(prop.type, fileFoundation, usedFoundationTypes)
         }
+        val swiftPropName = KotlinObjCNaming.escapeSwiftIdentifier(prop.swiftName ?: prop.name)
         val swiftType = KotlinObjCNaming.mapTypeToSwift(
             typeRef = prop.type,
             parentTypeParamNames = emptySet(),
@@ -235,11 +529,10 @@ internal class TopLevelGenerator(
             renamedTypeMap = renamedTypeMap,
             valueClassMap = valueClassMap,
         )
-        // Kotlin/Native exports extensions of a class as an Objective-C category, and those of an interface as
-        // static functions taking the receiver.
-        val rawAccess = when (ext.hierarchy.kind) {
-            SealedKind.CLASS -> "sealedValue.${KotlinObjCNaming.swiftPropertyAccess(prop.name, prop.receiverName)}"
-            SealedKind.INTERFACE -> "$receiver.${KotlinObjCNaming.swiftMethodCallName(prop.name)}(sealedValue)"
+        val rawAccess = if (target.usesObjCCategory) {
+            "${target.rawReceiverExpr}.${KotlinObjCNaming.swiftPropertyAccess(prop.name, prop.receiverName)}"
+        } else {
+            "$receiver.${KotlinObjCNaming.swiftMethodCallName(prop.name)}(${target.rawReceiverExpr})"
         }
         val getExpr = SwiftValueBridge.kotlinToSwiftExpr(
             expr = rawAccess,
@@ -251,15 +544,125 @@ internal class TopLevelGenerator(
             foundationConfig = fileFoundation,
             valueClassMap = valueClassMap,
         )
-        appendLine("public extension ${ext.enumName} {")
+        appendLine("${target.extensionHeader} {")
         appendDocComment(
             kdoc.topLevelPropertyDoc(file.fileNameStem, "${prop.receiverName}.${prop.name}"),
             indent = "    ",
             includeParams = false,
             includeReturns = false,
         )
-        appendLine("    var ${KotlinObjCNaming.escapeSwiftIdentifier(prop.name)}: $swiftType {")
+        appendLine("    var $swiftPropName: $swiftType {")
         appendLine("        $getExpr")
+        appendLine("    }")
+        appendLine("}")
+    }
+
+    private fun StringBuilder.appendExtensionFunction(
+        ext: ResolvedExtensionFunction,
+        file: TopLevelFileDecl,
+        receiver: String,
+        interfaceNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        subtypeHiddenSwiftNames: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        defaultTranslator: SwiftDefaultValueTranslator,
+        fileFoundation: FoundationConfig,
+        usedFoundationTypes: MutableSet<FoundationTypeKind>?,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+        kdoc: KDocIndex,
+    ) {
+        val fn = ext.fn
+        val target = ext.target
+        if (usedFoundationTypes != null) {
+            target.foundationKind?.let { usedFoundationTypes += it }
+            for (p in fn.params) {
+                FoundationBridge.collectUsedTypes(p.type, fileFoundation, usedFoundationTypes)
+            }
+            fn.returnType?.let { FoundationBridge.collectUsedTypes(it, fileFoundation, usedFoundationTypes) }
+        }
+        val swiftFunName = KotlinObjCNaming.escapeSwiftIdentifier(fn.swiftName?.baseName ?: fn.name)
+        val paramsSig = formatSwiftFunctionParams(
+            params = fn.params,
+            customName = fn.swiftName,
+            mapType = { typeRef ->
+                KotlinObjCNaming.mapTypeToSwift(
+                    typeRef = typeRef,
+                    parentTypeParamNames = emptySet(),
+                    interfaceNames = interfaceNames,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    bitSize = bitSize,
+                    unboxPrimitives = refinePrimitives,
+                    foundationConfig = fileFoundation,
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassMap = valueClassMap,
+                )
+            },
+            translateDefault = { p ->
+                if (generateDefaultArgs) defaultTranslator.translate(p.rawDefaultExpr, p.type) else null
+            },
+        )
+        val returnSig = fn.returnType?.let { rt ->
+            val rType = KotlinObjCNaming.mapTypeToSwift(
+                typeRef = rt,
+                parentTypeParamNames = emptySet(),
+                interfaceNames = interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                bitSize = bitSize,
+                unboxPrimitives = refinePrimitives,
+                foundationConfig = fileFoundation,
+                renamedTypeMap = renamedTypeMap,
+                valueClassMap = valueClassMap,
+            )
+            " -> $rType"
+        } ?: ""
+
+        val callArgs = fn.params.joinToString(", ") { p ->
+            val pName = KotlinObjCNaming.escapeSwiftIdentifier(p.name)
+            val argExpr = SwiftValueBridge.swiftToKotlinExpr(
+                expr = pName,
+                typeRef = p.type,
+                bitSize = bitSize,
+                refinePrimitives = refinePrimitives,
+                hiddenEnumMap = hiddenSealedEnumMap,
+                subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                foundationConfig = fileFoundation,
+                valueClassMap = valueClassMap,
+            )
+            "$pName: $argExpr"
+        }
+
+        val rawCall = if (target.usesObjCCategory) {
+            "${target.rawReceiverExpr}.${KotlinObjCNaming.swiftMethodCallName(fn.name)}($callArgs)"
+        } else {
+            val allArgs = if (callArgs.isEmpty()) target.rawReceiverExpr else "${target.rawReceiverExpr}, $callArgs"
+            "$receiver.${KotlinObjCNaming.swiftMethodCallName(fn.name)}($allArgs)"
+        }
+        val bodyExpr = if (fn.returnType != null) {
+            SwiftValueBridge.kotlinToSwiftExpr(
+                expr = rawCall,
+                typeRef = fn.returnType,
+                bitSize = bitSize,
+                refinePrimitives = refinePrimitives,
+                hiddenEnumMap = hiddenSealedEnumMap,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                foundationConfig = fileFoundation,
+                valueClassMap = valueClassMap,
+            )
+        } else {
+            rawCall
+        }
+
+        appendLine("${target.extensionHeader} {")
+        appendDocComment(
+            kdoc.topLevelFunctionDoc(file.fileNameStem, "${fn.receiverName}.${fn.name}", fn.params.size),
+            indent = "    ",
+        )
+        appendLine("    func $swiftFunName($paramsSig)$returnSig {")
+        appendLine("        $bodyExpr")
         appendLine("    }")
         appendLine("}")
     }
