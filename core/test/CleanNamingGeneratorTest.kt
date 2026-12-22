@@ -327,12 +327,13 @@ class CleanNamingGeneratorTest {
 
             val swift = root.resolve("generated/KotlinTopLevel.swift").readText()
             val foundationBridge = kotlinGenDir.resolve("KotlinSwiftFoundationBridge.kt").readText()
+            val extensionBridge = kotlinGenDir.resolve("KotlinSwiftExtensionBridge.kt").readText()
 
-            // 1. Kotlin enum class
+            // 1. Kotlin enum class (non-null via Obj-C category; nullable via KotlinSwiftExtensionBridge)
             assertContains(swift, "public extension TicketStatus {\n    var displayName: String {\n        kotlinValue.displayName\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == TicketStatus {\n    var fallbackName: String {\n        ExtensionsKt.fallbackName(self?.kotlinValue)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == TicketStatus {\n    var fallbackName: String {\n        KotlinSwiftExtensionBridge.shared.e_Extensions_fallbackName(kssReceiver_: self?.kotlinValue)\n    }\n}")
             assertContains(swift, "public extension TicketStatus {\n    func badge(prefix: String = \"#\") -> String {\n        kotlinValue.badge(prefix: prefix)\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == TicketStatus {\n    func label(orDefault fallback: String) -> String {\n        ExtensionsKt.labelOr(self?.kotlinValue, fallback: fallback)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == TicketStatus {\n    func label(orDefault fallback: String) -> String {\n        KotlinSwiftExtensionBridge.shared.e_Extensions_labelOr(kssReceiver_: self?.kotlinValue, kssP0_: fallback)\n    }\n}")
 
             // 2. Sealed interface & sealed class
             assertContains(swift, "public extension LoadResult {\n    var isOk: Bool {\n        ExtensionsKt.isOk(sealedValue)\n    }\n}")
@@ -341,9 +342,9 @@ class CleanNamingGeneratorTest {
             assertContains(swift, "public extension Optional where Wrapped: Sealed, Wrapped.SealedType == any __LoadResult {\n    func summaryOr(fallback: String) -> String {\n        ExtensionsKt.summaryOr(self?.sealedValue, fallback: fallback)\n    }\n}")
 
             assertContains(swift, "public extension AppError {\n    var errorCode: Int {\n        Int(sealedValue.errorCode)\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == AppError {\n    var codeOrZero: Int {\n        Int(ExtensionsKt.codeOrZero(self?.sealedValue))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == AppError {\n    var codeOrZero: Int {\n        Int(KotlinSwiftExtensionBridge.shared.e_Extensions_codeOrZero(kssReceiver_: self?.sealedValue))\n    }\n}")
             assertContains(swift, "public extension AppError {\n    func formatMessage(verbose: Bool = false) -> String {\n        sealedValue.formatMessage(verbose: verbose)\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == AppError {\n    func message(defaultingTo fallback: String) -> String {\n        ExtensionsKt.messageOr(self?.sealedValue, fallback: fallback)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == AppError {\n    func message(defaultingTo fallback: String) -> String {\n        KotlinSwiftExtensionBridge.shared.e_Extensions_messageOr(kssReceiver_: self?.sealedValue, kssP0_: fallback)\n    }\n}")
 
             // 3. Primitives & String
             assertContains(swift, "public extension String {\n    var isSlug: Bool {\n        ExtensionsKt.isSlug(self)\n    }\n}")
@@ -362,24 +363,39 @@ class CleanNamingGeneratorTest {
 
             // 4. Foundation types
             assertContains(swift, "public extension Date {\n    var epochSec: Int {\n        Int(KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: self).epochSec)\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == Date {\n    var orEpoch: Date {\n        KotlinSwiftFoundationBridge.shared.instantToNSDate(instant: ExtensionsKt.orEpoch(self.map { KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: \$0) }))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Date {\n    var orEpoch: Date {\n        KotlinSwiftFoundationBridge.shared.instantToNSDate(instant: KotlinSwiftExtensionBridge.shared.e_Extensions_orEpoch(kssReceiver_: self.map { KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: \$0) }))\n    }\n}")
             assertContains(swift, "public extension Date {\n    func isAfter(_ other: Date) -> Bool {\n        KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: self).after(other: KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: other))\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == Date {\n    func formatted(orFallback fallback: String) -> String {\n        ExtensionsKt.formatOr(self.map { KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: \$0) }, fallback: fallback)\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Date {\n    func formatted(orFallback fallback: String) -> String {\n        KotlinSwiftExtensionBridge.shared.e_Extensions_formatOr(kssReceiver_: self.map { KotlinSwiftFoundationBridge.shared.nsDateToInstant(date: \$0) }, kssP0_: fallback)\n    }\n}")
 
             assertContains(swift, "public extension UUID {\n    var shortTag: String {\n        KotlinSwiftFoundationBridge.shared.nsUUIDToUuid(uuid: self).shortTag\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == UUID {\n    func orRandom() -> UUID {\n        KotlinSwiftFoundationBridge.shared.uuidToNSUUID(uuid: ExtensionsKt.orRandom(self.map { KotlinSwiftFoundationBridge.shared.nsUUIDToUuid(uuid: \$0) }))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == UUID {\n    func orRandom() -> UUID {\n        KotlinSwiftFoundationBridge.shared.uuidToNSUUID(uuid: KotlinSwiftExtensionBridge.shared.e_Extensions_orRandom(kssReceiver_: self.map { KotlinSwiftFoundationBridge.shared.nsUUIDToUuid(uuid: \$0) }))\n    }\n}")
 
             assertContains(swift, "public extension TimeInterval {\n    var isPositiveSec: Bool {\n        ExtensionsKt.isPositiveSec(KotlinSwiftFoundationBridge.shared.secondsToDuration(seconds: self))\n    }\n}")
             assertContains(swift, "public extension Optional where Wrapped == TimeInterval {\n    var orZeroSec: TimeInterval {\n        KotlinSwiftFoundationBridge.shared.durationToSeconds(duration: ExtensionsKt.orZeroSec(self.map { KotlinSwiftFoundationBridge.shared.secondsToBoxedDuration(seconds: \$0) }))\n    }\n}")
 
             assertContains(swift, "public extension Data {\n    func toHex() -> String {\n        KotlinSwiftFoundationBridge.shared.nsDataToByteArray(data: self).toHex()\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == Data {\n    func orEmptyHex() -> String {\n        ExtensionsKt.orEmptyHex(self.map { KotlinSwiftFoundationBridge.shared.nsDataToByteArray(data: \$0) })\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == Data {\n    func orEmptyHex() -> String {\n        KotlinSwiftExtensionBridge.shared.e_Extensions_orEmptyHex(kssReceiver_: self.map { KotlinSwiftFoundationBridge.shared.nsDataToByteArray(data: \$0) })\n    }\n}")
 
             assertContains(swift, "public extension DateComponents {\n    var isWeekend: Bool {\n        KotlinSwiftFoundationBridge.shared.nsDateComponentsToLocalDate(components: self).isWeekend\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == DateComponents {\n    var orDefaultDate: DateComponents {\n        KotlinSwiftFoundationBridge.shared.localDateToNSDateComponents(date: ExtensionsKt.orDefaultDate(self.map { KotlinSwiftFoundationBridge.shared.nsDateComponentsToLocalDate(components: \$0) }))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == DateComponents {\n    var orDefaultDate: DateComponents {\n        KotlinSwiftFoundationBridge.shared.localDateToNSDateComponents(date: KotlinSwiftExtensionBridge.shared.e_Extensions_orDefaultDate(kssReceiver_: self.map { KotlinSwiftFoundationBridge.shared.nsDateComponentsToLocalDate(components: \$0) }))\n    }\n}")
 
             assertContains(swift, "public extension TimeZone {\n    var displayCode: String {\n        KotlinSwiftFoundationBridge.shared.nsTimeZoneToTimeZone(timeZone: self).displayCode\n    }\n}")
-            assertContains(swift, "public extension Optional where Wrapped == TimeZone {\n    func orUtc() -> TimeZone {\n        KotlinSwiftFoundationBridge.shared.timeZoneToNSTimeZone(timeZone: ExtensionsKt.orUtc(self.map { KotlinSwiftFoundationBridge.shared.nsTimeZoneToTimeZone(timeZone: \$0) }))\n    }\n}")
+            assertContains(swift, "public extension Optional where Wrapped == TimeZone {\n    func orUtc() -> TimeZone {\n        KotlinSwiftFoundationBridge.shared.timeZoneToNSTimeZone(timeZone: KotlinSwiftExtensionBridge.shared.e_Extensions_orUtc(kssReceiver_: self.map { KotlinSwiftFoundationBridge.shared.nsTimeZoneToTimeZone(timeZone: \$0) }))\n    }\n}")
+
+            // KotlinSwiftExtensionBridge.kt generated on-demand for nullable Kotlin-class receivers
+            assertContains(extensionBridge, "object KotlinSwiftExtensionBridge {")
+            assertContains(extensionBridge, "import com.example.ext.fallbackName")
+            assertContains(extensionBridge, "import com.example.ext.labelOr")
+            assertContains(extensionBridge, "fun e_Extensions_fallbackName(kssReceiver_: com.example.ext.TicketStatus?): String =\n        kssReceiver_.fallbackName")
+            assertContains(extensionBridge, "fun e_Extensions_labelOr(kssReceiver_: com.example.ext.TicketStatus?, kssP0_: String): String =\n        kssReceiver_.labelOr(kssP0_)")
+            assertContains(extensionBridge, "fun e_Extensions_codeOrZero(kssReceiver_: com.example.ext.AppError?): Long =\n        kssReceiver_.codeOrZero")
+            assertContains(extensionBridge, "fun e_Extensions_messageOr(kssReceiver_: com.example.ext.AppError?, kssP0_: String): String =\n        kssReceiver_.messageOr(kssP0_)")
+            assertContains(extensionBridge, "fun e_Extensions_orEpoch(kssReceiver_: kotlin.time.Instant?): kotlin.time.Instant =\n        kssReceiver_.orEpoch")
+            assertContains(extensionBridge, "fun e_Extensions_formatOr(kssReceiver_: kotlin.time.Instant?, kssP0_: String): String =\n        kssReceiver_.formatOr(kssP0_)")
+            assertContains(extensionBridge, "fun e_Extensions_orRandom(kssReceiver_: kotlin.uuid.Uuid?): kotlin.uuid.Uuid =\n        kssReceiver_.orRandom()")
+            assertContains(extensionBridge, "fun e_Extensions_orEmptyHex(kssReceiver_: ByteArray?): String =\n        kssReceiver_.orEmptyHex()")
+            assertContains(extensionBridge, "fun e_Extensions_orDefaultDate(kssReceiver_: kotlinx.datetime.LocalDate?): kotlinx.datetime.LocalDate =\n        kssReceiver_.orDefaultDate")
+            assertContains(extensionBridge, "fun e_Extensions_orUtc(kssReceiver_: kotlinx.datetime.TimeZone?): kotlinx.datetime.TimeZone =\n        kssReceiver_.orUtc()")
 
             // Foundation bridge generated on-demand with all used Foundation types
             assertContains(foundationBridge, "nsDateToInstant")
@@ -388,6 +404,10 @@ class CleanNamingGeneratorTest {
             assertContains(foundationBridge, "nsDataToByteArray")
             assertContains(foundationBridge, "nsDateComponentsToLocalDate")
             assertContains(foundationBridge, "nsTimeZoneToTimeZone")
+
+            // Stale KotlinSwiftExtensionBridge.kt is cleaned up when cleanNaming is disabled
+            SwiftSupportPipeline(testSettings(cleanNamingEnabled = false)).run(root, kotlinGeneratedDir = kotlinGenDir)
+            assertFalse(kotlinGenDir.resolve("KotlinSwiftExtensionBridge.kt").exists())
         } finally {
             root.toFile().deleteRecursively()
         }

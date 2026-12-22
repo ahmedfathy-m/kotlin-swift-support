@@ -720,7 +720,7 @@ class SwiftSupportPipeline(
                 }
                 decl.fqName to (customTypeNames[decl.fqName] ?: "$exported$suffix")
             }
-            val topLevelFile = TopLevelGenerator(
+            val topLevelArtifacts = TopLevelGenerator(
                 objcPrefix = objcPrefix,
                 bitSize = bitSize,
                 refinePrimitives = refinePrimitives,
@@ -748,10 +748,23 @@ class SwiftSupportPipeline(
                 kdoc = kdocIndex,
                 kotlinEnums = filteredEnums,
                 kotlinEnumSwiftNames = kotlinEnumSwiftNames,
+                useKotlinxDatetimeInstant = useKotlinxDatetimeInstant,
+                knownTypeFqNames = cleanNamingResult.knownTypeFqNames,
             )
-            if (topLevelFile != null) {
-                generated += topLevelFile
+            if (topLevelArtifacts != null) {
+                generated += topLevelArtifacts.swiftFile
             }
+            if (kotlinGeneratedDir != null) {
+                val bridgePath = kotlinGeneratedDir.resolve(TopLevelGenerator.KOTLIN_BRIDGE_FILE_NAME)
+                if (topLevelArtifacts?.kotlinBridgeContent != null) {
+                    kotlinGeneratedDir.createDirectories()
+                    writeIfChanged(bridgePath, topLevelArtifacts.kotlinBridgeContent)
+                } else {
+                    bridgePath.deleteIfExists()
+                }
+            }
+        } else if (kotlinGeneratedDir != null && kotlinGeneratedDir.exists()) {
+            kotlinGeneratedDir.resolve(TopLevelGenerator.KOTLIN_BRIDGE_FILE_NAME).deleteIfExists()
         }
 
         if (identifiableSwiftFile != null) {

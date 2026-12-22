@@ -80,6 +80,7 @@ data class TopLevelFileDecl(
     val extensionProperties: List<ExtensionPropertyDecl> = emptyList(),
     /** Candidates only: the generator bridges those targeting Swift enums, primitives, or Foundation types. */
     val extensionFunctions: List<ExtensionFunctionDecl> = emptyList(),
+    val imports: Map<String, String> = emptyMap(),
     val wildcardImports: Set<String> = emptySet(),
 ) {
     val facadeClassName: String
@@ -121,6 +122,7 @@ data class CleanNamingScanResult(
     val topLevelSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName> = emptyMap(),
     val extensionSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName> = emptyMap(),
     val topLevelFiles: List<TopLevelFileDecl> = emptyList(),
+    val knownTypeFqNames: Set<String> = emptySet(),
     val swiftNameCount: Int = 0,
     val errors: List<SwiftNameValidationError> = emptyList(),
 ) {

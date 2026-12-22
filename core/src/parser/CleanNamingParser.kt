@@ -37,6 +37,7 @@ internal class CleanNamingParser {
         val topLevelSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
         val extensionSuspendFunctionRenames = linkedMapOf<Pair<String, String>, ParsedSwiftFunctionName>()
         val topLevelFiles = mutableListOf<TopLevelFileDecl>()
+        val knownTypeFqNames = linkedSetOf<String>()
         val errors = mutableListOf<SwiftNameValidationError>()
         var swiftNameCount = 0
 
@@ -58,6 +59,7 @@ internal class CleanNamingParser {
             topLevelSuspendFunctionRenames.putAll(fileResult.topLevelSuspendFunctionRenames)
             extensionSuspendFunctionRenames.putAll(fileResult.extensionSuspendFunctionRenames)
             fileResult.topLevelFile?.let { topLevelFiles += it }
+            knownTypeFqNames += fileResult.knownTypeFqNames
             swiftNameCount += fileResult.swiftNameCount
             errors += fileResult.errors
         }
@@ -69,6 +71,7 @@ internal class CleanNamingParser {
             topLevelSuspendFunctionRenames = topLevelSuspendFunctionRenames,
             extensionSuspendFunctionRenames = extensionSuspendFunctionRenames,
             topLevelFiles = topLevelFiles.sortedBy { it.facadeClassName },
+            knownTypeFqNames = knownTypeFqNames,
             swiftNameCount = swiftNameCount,
             errors = errors,
         )
@@ -150,6 +153,7 @@ private data class SingleFileCleanNamingResult(
     val topLevelSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
     val extensionSuspendFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
     val topLevelFile: TopLevelFileDecl?,
+    val knownTypeFqNames: Set<String>,
     val swiftNameCount: Int,
     val errors: List<SwiftNameValidationError>,
 )
@@ -180,6 +184,7 @@ private class SingleFileCleanNamingScanner(
     private val topLevelProperties = mutableListOf<TopLevelPropertyDecl>()
     private val extensionProperties = mutableListOf<ExtensionPropertyDecl>()
     private val extensionFunctions = mutableListOf<ExtensionFunctionDecl>()
+    private val knownTypeFqNames = linkedSetOf<String>()
     private var hasUnbridgedPublicTopLevel = false
     private var swiftNameCount = 0
     private val errors = mutableListOf<SwiftNameValidationError>()
@@ -220,6 +225,7 @@ private class SingleFileCleanNamingScanner(
                 hasUnbridgedPublicMembers = hasUnbridgedPublicTopLevel,
                 extensionProperties = extensionProperties,
                 extensionFunctions = extensionFunctions,
+                imports = imports.toMap(),
                 wildcardImports = wildcardImports.toSet(),
             )
         } else {
@@ -233,6 +239,7 @@ private class SingleFileCleanNamingScanner(
             topLevelSuspendFunctionRenames = topLevelSuspendFunctionRenames,
             extensionSuspendFunctionRenames = extensionSuspendFunctionRenames,
             topLevelFile = topLevelFile,
+            knownTypeFqNames = knownTypeFqNames,
             swiftNameCount = swiftNameCount,
             errors = errors,
         )
@@ -750,6 +757,7 @@ private class SingleFileCleanNamingScanner(
 
         val relativeQualified = (enclosingNames + name).joinToString(".")
         val fqName = if (packageName.isEmpty()) relativeQualified else "$packageName.$relativeQualified"
+        if (!isCompanion) knownTypeFqNames += fqName
         val visibility = visibilityOf(modifiers)
         val isSealed = "sealed" in modifiers
         val isEnum = "enum" in modifiers

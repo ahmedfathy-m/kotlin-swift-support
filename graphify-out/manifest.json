@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "core/src/model/CleanNamingModel.kt": {
-    "mtime": 1797943341.1131856,
-    "seen": 1797943714.306819,
-    "ast_hash": "94ebc38dda4f3830119efbe252a874ca",
+    "mtime": 1797945033.8544562,
+    "seen": 1797945051.074893,
+    "ast_hash": "ba9d0e6fca565081051cc288493891e7",
     "semantic_hash": ""
   },
   "core/src/model/ConstructorCopyModel.kt": {
@@ -102,9 +102,9 @@
     "semantic_hash": "7d06fe4fea9dcff3be748e5e3316dbef"
   },
   "core/src/parser/CleanNamingParser.kt": {
-    "mtime": 1797943409.8955014,
-    "seen": 1797943714.306829,
-    "ast_hash": "c93912eaa772481687e5b8e00d8a64d2",
+    "mtime": 1797945033.8612788,
+    "seen": 1797945051.074902,
+    "ast_hash": "c24f10f5a00e27a1100ec9b050f8059a",
     "semantic_hash": ""
   },
   "core/src/parser/ConstructorCopyParser.kt": {
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "core/src/pipeline/SwiftSupportPipeline.kt": {
-    "mtime": 1797943612.2791796,
-    "seen": 1797943714.306839,
-    "ast_hash": "4946b27a877b19521dd7a8ab970a7f8d",
+    "mtime": 1797945033.8747265,
+    "seen": 1797945051.074912,
+    "ast_hash": "b6c611e012282632330bb058002775d1",
     "semantic_hash": ""
   },
   "core/src/swift/ApiNotesGenerator.kt": {
@@ -318,9 +318,9 @@
     "semantic_hash": ""
   },
   "core/src/swift/TopLevelGenerator.kt": {
-    "mtime": 1797943463.7321045,
-    "seen": 1797943714.3068511,
-    "ast_hash": "b466dab22ebeb1941bcc03855256ffb6",
+    "mtime": 1797945033.869065,
+    "seen": 1797945051.074923,
+    "ast_hash": "6d7f0a757e733aa7222477788308b76e",
     "semantic_hash": ""
   },
   "core/src/swift/ValueClassGenerator.kt": {
@@ -330,9 +330,9 @@
     "semantic_hash": "c8e2afdeebe3b139e3220dd00323ccf3"
   },
   "core/test/CleanNamingGeneratorTest.kt": {
-    "mtime": 1797943662.259155,
-    "seen": 1797943714.306852,
-    "ast_hash": "358fb7dda1c66ef6c2b0bfe5737aaabe",
+    "mtime": 1797945033.8799732,
+    "seen": 1797945051.074924,
+    "ast_hash": "f95870ed35eeff34e0af3c0cdcbee951",
     "semantic_hash": ""
   },
   "core/test/CombineGeneratorTest.kt": {
@@ -564,9 +564,9 @@
     "semantic_hash": "3098683befcf2c92c08227878042dd80"
   },
   "Docs/clean-naming.md": {
-    "mtime": 1797943612.2908087,
-    "seen": 1797943714.30688,
-    "ast_hash": "21b8cfd112d23b61c583b5b4751c1d0f",
+    "mtime": 1797945033.8848474,
+    "seen": 1797945051.074948,
+    "ast_hash": "942048061e08d3e4ed23b91a3e604c79",
     "semantic_hash": ""
   },
   "Docs/combine.md": {
