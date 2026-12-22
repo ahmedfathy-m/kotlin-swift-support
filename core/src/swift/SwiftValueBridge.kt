@@ -112,6 +112,7 @@ internal object SwiftValueBridge {
         insideCollection: Boolean = false,
         foundationConfig: FoundationConfig = FoundationConfig.DEFAULT,
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
+        ownerTypeParamNames: Set<String> = emptySet(),
     ): String {
         val simple = typeRef.name.substringAfterLast('.')
 
@@ -133,6 +134,7 @@ internal object SwiftValueBridge {
                         insideCollection = !pType.isNullable,
                         foundationConfig = foundationConfig,
                         valueClassMap = valueClassMap,
+                        ownerTypeParamNames = ownerTypeParamNames,
                     )
                 }.joinToString(", ")
                 val call = "$blockExpr($convertedArgs)"
@@ -150,6 +152,7 @@ internal object SwiftValueBridge {
                         insideCollection = !retType.isNullable,
                         foundationConfig = foundationConfig,
                         valueClassMap = valueClassMap,
+                        ownerTypeParamNames = ownerTypeParamNames,
                     )
                 }
                 return "{ $paramHeader$body }"
@@ -159,6 +162,11 @@ internal object SwiftValueBridge {
             } else {
                 wrapBlock(expr)
             }
+        }
+
+        // 0b. Type containing an enclosing generic class's type parameter (erased to `Any?` across Obj-C).
+        if (ownerTypeParamNames.isNotEmpty() && KotlinObjCNaming.containsTypeParam(typeRef, ownerTypeParamNames)) {
+            return if (typeRef.isNullable) "_kotlinSwiftOptionalCast($expr)" else "_kotlinSwiftCast($expr)"
         }
 
         // 1. Hidden sealed type -> Swift enum.
@@ -400,6 +408,7 @@ internal object SwiftValueBridge {
         foundationConfig: FoundationConfig = FoundationConfig.DEFAULT,
         needsHashableKey: Boolean = false,
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
+        ownerTypeParamNames: Set<String> = emptySet(),
     ): String {
         val simple = typeRef.name.substringAfterLast('.')
 
@@ -421,6 +430,7 @@ internal object SwiftValueBridge {
                         insideCollection = !pType.isNullable,
                         foundationConfig = foundationConfig,
                         valueClassMap = valueClassMap,
+                        ownerTypeParamNames = ownerTypeParamNames,
                     )
                 }.joinToString(", ")
                 val call = "$fnExpr($convertedArgs)"
@@ -439,6 +449,7 @@ internal object SwiftValueBridge {
                         insideCollection = !retType.isNullable,
                         foundationConfig = foundationConfig,
                         valueClassMap = valueClassMap,
+                        ownerTypeParamNames = ownerTypeParamNames,
                     )
                 }
                 return "{ $paramHeader$body }"
@@ -448,6 +459,11 @@ internal object SwiftValueBridge {
             } else {
                 wrapClosure(expr)
             }
+        }
+
+        // 0b. Type containing an enclosing generic class's type parameter (erased to `Any?` across Obj-C).
+        if (ownerTypeParamNames.isNotEmpty() && KotlinObjCNaming.containsTypeParam(typeRef, ownerTypeParamNames)) {
+            return "_kotlinSwiftToKotlin($expr)"
         }
 
         // 1. Concrete hidden sealed subtype parameter (e.g. `route: PostDetailRoute`).

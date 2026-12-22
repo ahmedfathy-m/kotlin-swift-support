@@ -486,7 +486,7 @@ class ObservableGeneratorTest {
     }
 
     @Test
-    fun `traceInheritance forwards generic superclass suspend members once, from the first concrete subclass`() {
+    fun `traceInheritance implements generic superclass suspend members once on the superclass`() {
         val source = """
             package com.example.mvi
 
@@ -514,11 +514,18 @@ class ObservableGeneratorTest {
                 data object Refresh : PostsEvent
             }
 
+            data class ProfileState(val name: String = "") : ViewState
+            @SwiftEnumRepresentable
+            sealed interface ProfileEvent : ViewEvent {
+                data object Reload : ProfileEvent
+            }
+
             abstract class FeedViewModel : BaseViewModel<PostsState, PostsEvent>(PostsState())
             open class PostsViewModel : FeedViewModel() {
                 override suspend fun load(event: PostsEvent) {}
             }
             class SearchPostsViewModel : PostsViewModel()
+            class ProfileViewModel : BaseViewModel<ProfileState, ProfileEvent>(ProfileState())
         """.trimIndent()
 
         withFixture(source) { root, kotlinGenDir ->
@@ -526,28 +533,53 @@ class ObservableGeneratorTest {
                 testSettings(traceInheritance = true, baseClasses = listOf("androidx.lifecycle.ViewModel")),
             ).run(root, kotlinGeneratedDir = kotlinGenDir)
             val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            val suspendBridge = kotlinGenDir.resolve("KotlinSwiftSuspendBridge.kt").readText()
+            val suspendSwift = root.resolve("generated/KotlinSuspendFunctions.swift").readText()
+            val apiNotes = root.resolve("KotlinModules.apinotes").readText()
             fun section(name: String) = swift.substringAfter("// MARK: - $name\n").substringBefore("// MARK: -")
-
-            val posts = section("PostsViewModel")
-            assertContains(
-                posts,
-                "    /// Sends an event and waits for the state.\n" +
-                    "    public func setEvent(event: PostsEvent, until: @escaping (PostsState) -> Bool, " +
-                    "isolation: isolated (any Actor)? = #isolation) async throws {\n" +
-                    "        try await kotlinObject.setEvent(event: event, until: until, isolation: isolation)\n    }",
-            )
-            assertContains(posts, "public func load(event: PostsEvent, isolation: isolated (any Actor)? = #isolation) async throws {")
-            assertFalse(posts.contains("func reload"), "the generic superclass forwards members that don't use its type parameters")
 
             val base = section("BaseViewModel")
             assertContains(base, "public func setEvent(event: Event) {")
+            assertContains(
+                base,
+                "    /// Sends an event and waits for the state.\n" +
+                    "    public func setEvent(event: Event, until: @escaping (State) -> Bool, " +
+                    "isolation: isolated (any Actor)? = #isolation) async throws {\n" +
+                    "        try await _kotlinSwiftAwait(isolation: isolation) { _kssSuccess, _kssFailure, _kssCancelled in\n" +
+                    "            KotlinSwiftSuspendBridge.shared.s_BaseViewModel_setEvent(\n" +
+                    "                kssReceiver_: kotlinObject,\n" +
+                    "                event: _kotlinSwiftToKotlin(event),\n" +
+                    "                until: { _kssP0 in KotlinBoolean(bool: until(_kotlinSwiftCast(_kssP0))) },\n" +
+                    "                kssOnSuccess_: { _kssSuccess(()) },\n" +
+                    "                kssOnFailure_: _kssFailure,\n" +
+                    "                kssOnCancelled_: _kssCancelled\n" +
+                    "            )\n" +
+                    "        }\n" +
+                    "    }",
+            )
             assertContains(base, "public func reload(force: Bool, isolation: isolated (any Actor)? = #isolation) async throws {")
-            assertFalse(base.contains("until:"), "the generic superclass has no bridge for members using its type parameters")
+            assertContains(base, "public func load(event: Event, isolation: isolated (any Actor)? = #isolation) async throws {")
 
-            assertFalse(section("FeedViewModel").contains("func "), "abstract superclasses have no bridge to forward to")
-            assertFalse(section("SearchPostsViewModel").contains("func setEvent"), "inherited from PostsViewModel in Swift")
-            assertFalse(section("SearchPostsViewModel").contains("func load"), "inherited from PostsViewModel in Swift")
+            // None of the subclasses repeat any of BaseViewModel's suspend functions.
+            assertFalse(section("FeedViewModel").contains("public func "), "FeedViewModel inherits all methods from BaseViewModel")
+            assertFalse(section("PostsViewModel").contains("public func "), "PostsViewModel inherits all methods from BaseViewModel")
+            assertFalse(section("SearchPostsViewModel").contains("public func "), "SearchPostsViewModel inherits all methods")
+            assertFalse(section("ProfileViewModel").contains("public func "), "ProfileViewModel inherits all methods from BaseViewModel")
             assertFalse(swift.contains("func hidden"), "protected members stay hidden")
+
+            // Only one Kotlin bridge per BaseViewModel suspend method (not duplicated per subclass).
+            assertContains(suspendBridge, "fun s_BaseViewModel_setEvent(")
+            assertContains(suspendBridge, "kssReceiver_: com.example.mvi.BaseViewModel<*, *>,")
+            assertContains(
+                suspendBridge,
+                "(kssReceiver_ as com.example.mvi.BaseViewModel<com.example.mvi.ViewState, com.example.mvi.ViewEvent>).setEvent(event as com.example.mvi.ViewEvent, { _kssP0 -> until(_kssP0) })",
+            )
+            assertContains(suspendBridge, "fun s_BaseViewModel_load(")
+            assertFalse(suspendBridge.contains("s_PostsViewModel_"), "subclass must not emit duplicate Kotlin bridges")
+            assertFalse(suspendBridge.contains("s_ProfileViewModel_"), "subclass must not emit duplicate Kotlin bridges")
+            assertFalse(suspendSwift.contains("extension __PostsViewModel"), "subclass must not emit duplicate Swift suspend extensions")
+            assertFalse(suspendSwift.contains("extension __ProfileViewModel"), "subclass must not emit duplicate Swift suspend extensions")
+            assertContains(apiNotes, "Selector: \"setEventEvent:until:completionHandler:\"")
         }
     }
 
@@ -590,12 +622,180 @@ class ObservableGeneratorTest {
 
             val base = section("BaseViewModel")
             assertEquals(1, Regex("public func send\\(raw: String").findAll(base).count())
-            assertFalse(base.contains("send(event:"), "generic overload has no bridge on the base class")
+            assertEquals(1, Regex("public func send\\(event: Event").findAll(base).count())
+            assertEquals(1, Regex("public func load\\(event: Event").findAll(base).count())
 
             val posts = section("PostsViewModel")
-            assertContains(posts, "public func send(event: PostsEvent, isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertFalse(posts.contains("func send("), "PostsViewModel inherits both send overloads from BaseViewModel")
             assertContains(posts, "public func load(id: Int) {")
-            assertContains(posts, "public func load(event: PostsEvent, isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertFalse(posts.contains("load(event:"), "PostsViewModel inherits load(event:) from BaseViewModel")
+        }
+    }
+
+    @Test
+    fun `traceInheritance bridges generic superclass suspend returns, collections, Flow, Result, and extensions once`() {
+        val source = """
+            package com.example.rich
+
+            import androidx.lifecycle.ViewModel
+            import kotlinx.coroutines.flow.Flow
+            import kotlinx.coroutines.flow.MutableStateFlow
+            import kotlinx.coroutines.flow.StateFlow
+            import kotlinx.coroutines.flow.emptyFlow
+
+            annotation class SwiftName(val value: String)
+
+            interface ViewState
+            interface RefreshableViewState : ViewState
+            interface ViewEvent
+            interface Loadable {
+                suspend fun load()
+            }
+
+            abstract class BaseViewModel<State : ViewState, Event : ViewEvent>(initialState: State) : ViewModel(), Loadable {
+                val viewState: StateFlow<State> = MutableStateFlow(initialState)
+                suspend fun fetch(): State = viewState.value
+                suspend fun fetchNullable(event: Event?): State? = null
+                suspend fun batch(events: List<Event>): List<State> = emptyList()
+                suspend fun watch(): Flow<State> = emptyFlow()
+                suspend fun tryLoad(event: Event): Result<State> = Result.success(viewState.value)
+                suspend fun transform(mapper: (State) -> Event): State = viewState.value
+            }
+
+            @SwiftName("awaitStateUpdate(until:)")
+            suspend fun <S : RefreshableViewState> BaseViewModel<S, *>.awaitStateUpdate(
+                condition: (S) -> Boolean,
+            ) {}
+
+            suspend fun <S : ViewState> BaseViewModel<S, *>.awaitAny(
+                condition: (S) -> Boolean,
+            ) {}
+
+            data class PostsState(val count: Long = 0L) : RefreshableViewState
+            @SwiftEnumRepresentable
+            sealed interface PostsEvent : ViewEvent {
+                data object Refresh : PostsEvent
+            }
+
+            data class PlainState(val ready: Boolean = false) : ViewState
+            @SwiftEnumRepresentable
+            sealed interface PlainEvent : ViewEvent {
+                data object Reset : PlainEvent
+            }
+
+            class PostsViewModel : BaseViewModel<PostsState, PostsEvent>(PostsState()) {
+                override suspend fun load() {}
+            }
+
+            class PlainViewModel : BaseViewModel<PlainState, PlainEvent>(PlainState()) {
+                override suspend fun load() {}
+            }
+
+            abstract class BaseStore : ViewModel(), Loadable {
+                val ready: StateFlow<Boolean> = MutableStateFlow(false)
+                suspend fun ping() {}
+            }
+
+            suspend fun BaseStore.syncNow(): Boolean = true
+
+            class StoreA : BaseStore() {
+                override suspend fun load() {}
+            }
+
+            class StoreB : BaseStore() {
+                override suspend fun load() {}
+            }
+        """.trimIndent()
+
+        withFixture(source) { root, kotlinGenDir ->
+            SwiftSupportPipeline(
+                testSettings(traceInheritance = true, baseClasses = listOf("androidx.lifecycle.ViewModel")),
+            ).run(root, kotlinGeneratedDir = kotlinGenDir)
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            val suspendBridge = kotlinGenDir.resolve("KotlinSwiftSuspendBridge.kt").readText()
+            fun section(name: String) = swift.substringAfter("// MARK: - $name\n").substringBefore("// MARK: -")
+
+            val base = section("BaseViewModel")
+            assertContains(base, "public func fetch(isolation: isolated (any Actor)? = #isolation) async throws -> State {")
+            assertContains(base, "_kssSuccess(_kotlinSwiftCast(_kssRaw))")
+            assertContains(base, "public func fetchNullable(event: Event?, isolation: isolated (any Actor)? = #isolation) async throws -> State? {")
+            assertContains(base, "_kssSuccess(_kotlinSwiftOptionalCast(_kssRaw))")
+            assertContains(base, "public func batch(events: [Event], isolation: isolated (any Actor)? = #isolation) async throws -> [State] {")
+            assertContains(base, "public func watch(isolation: isolated (any Actor)? = #isolation) async throws -> KotlinFlow<State> {")
+            assertContains(base, "_kssSuccess(KotlinFlow(_kssRaw))")
+            assertContains(base, "public func tryLoad(event: Event, isolation: isolated (any Actor)? = #isolation) async throws -> Result<State, any Error> {")
+            assertContains(base, "public func transform(mapper: @escaping (State) -> Event, isolation: isolated (any Actor)? = #isolation) async throws -> State {")
+            assertContains(base, "mapper: { _kssP0 in _kotlinSwiftToKotlin(mapper(_kotlinSwiftCast(_kssP0))) }")
+            assertContains(base, "public func load(isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertContains(base, "public func awaitAny(condition: @escaping (State) -> Bool, isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertContains(
+                base,
+                "public extension BaseViewModel where State: RefreshableViewState {\n" +
+                    "    func awaitStateUpdate(until condition: @escaping (State) -> Bool, isolation: isolated (any Actor)? = #isolation) async throws {",
+            )
+
+            // Neither concrete subclass repeats any superclass member or extension.
+            assertFalse(section("PostsViewModel").contains("public func "), "PostsViewModel inherits all methods from BaseViewModel")
+            assertFalse(section("PlainViewModel").contains("public func "), "PlainViewModel inherits all methods from BaseViewModel")
+
+            // Non-generic abstract superclass inherits Loadable.load() alongside its own ping() and syncNow() extension.
+            val baseStore = section("BaseStore")
+            assertContains(baseStore, "public func ping(isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertContains(baseStore, "public func load(isolation: isolated (any Actor)? = #isolation) async throws {")
+            assertContains(baseStore, "public func syncNow(isolation: isolated (any Actor)? = #isolation) async throws -> Bool {")
+            assertFalse(section("StoreA").contains("public func "), "StoreA inherits ping, load, and syncNow from BaseStore")
+            assertFalse(section("StoreB").contains("public func "), "StoreB inherits ping, load, and syncNow from BaseStore")
+
+            // Verify Kotlin bridge types for Flow, Result, nullable, lambda, and constrained extension.
+            assertContains(suspendBridge, "kssOnSuccess_: (kotlinx.coroutines.flow.Flow<Any?>) -> Unit,")
+            assertContains(suspendBridge, "event as com.example.rich.ViewEvent?")
+            assertContains(suspendBridge, "events as List<com.example.rich.ViewEvent>")
+            assertContains(suspendBridge, "{ _kssP0 -> mapper(_kssP0) as com.example.rich.ViewEvent }")
+            assertContains(
+                suspendBridge,
+                "(kssReceiver_ as com.example.rich.BaseViewModel<com.example.rich.RefreshableViewState, com.example.rich.ViewEvent>).awaitStateUpdate({ _kssP0 -> condition(_kssP0) })",
+            )
+            assertFalse(suspendBridge.contains("s_PostsViewModel_"))
+            assertFalse(suspendBridge.contains("s_PlainViewModel_"))
+            assertFalse(suspendBridge.contains("s_StoreA_"))
+            assertFalse(suspendBridge.contains("s_StoreB_"))
+        }
+    }
+
+    @Test
+    fun `traceInheritance falls back to concrete subclasses for multi-bound generic superclasses`() {
+        val source = """
+            package com.example.fallback
+
+            import androidx.lifecycle.ViewModel
+            import kotlinx.coroutines.flow.MutableStateFlow
+            import kotlinx.coroutines.flow.StateFlow
+
+            interface ViewState
+            interface Named
+
+            abstract class MultiBoundBase<State>(initialState: State) : ViewModel() where State : ViewState, State : Named {
+                val viewState: StateFlow<State> = MutableStateFlow(initialState)
+                suspend fun save(state: State) {}
+            }
+
+            data class ItemState(val name: String = "") : ViewState, Named
+
+            class ItemViewModel : MultiBoundBase<ItemState>(ItemState())
+        """.trimIndent()
+
+        withFixture(source) { root, kotlinGenDir ->
+            SwiftSupportPipeline(
+                testSettings(traceInheritance = true, baseClasses = listOf("androidx.lifecycle.ViewModel")),
+            ).run(root, kotlinGeneratedDir = kotlinGenDir)
+            val swift = root.resolve("generated/KotlinObservables.swift").readText()
+            fun section(name: String) = swift.substringAfter("// MARK: - $name\n").substringBefore("// MARK: -")
+
+            assertFalse(section("MultiBoundBase").contains("func save("), "multi-bound generic superclass falls back safely")
+            assertContains(
+                section("ItemViewModel"),
+                "public func save(state: ItemState, isolation: isolated (any Actor)? = #isolation) async throws {",
+            )
         }
     }
 

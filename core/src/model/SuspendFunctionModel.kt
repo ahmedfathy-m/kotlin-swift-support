@@ -23,6 +23,16 @@ data class SuspendFunctionDecl(
     val declaringOwnerIsInterface: Boolean = false,
     /** Non-null when this declaration comes from a top-level Kotlin `suspend` extension function in this package. */
     val extensionPackageName: String? = null,
+    /**
+     * `true` when this function belongs to a traced generic `@Observable` superclass and its signature
+     * uses one or more of the owner's type parameters (or is a top-level extension bridged on that generic superclass).
+     */
+    val usesOwnerTypeParams: Boolean = false,
+    /**
+     * Extra upper-bound constraints on the owner's type parameters (mapped by owner type parameter name)
+     * when a constrained top-level `suspend` extension is lifted onto a traced generic `@Observable` superclass.
+     */
+    val receiverTypeParamConstraints: Map<String, List<KotlinTypeRef>> = emptyMap(),
 )
 
 data class SuspendFunctionOwner(
@@ -32,6 +42,7 @@ data class SuspendFunctionOwner(
     val kind: SuspendOwnerKind,
     val isGeneric: Boolean = false,
     val typeParameters: List<String> = emptyList(),
+    val typeParameterBounds: Map<String, List<KotlinTypeRef>> = emptyMap(),
     val supertypeNames: List<String> = emptyList(),
     val imports: Map<String, String> = emptyMap(),
     val wildcardImports: List<String> = emptyList(),

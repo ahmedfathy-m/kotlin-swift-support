@@ -24,6 +24,7 @@ import com.fathy.kotlinswiftsupport.swift.DocCFormatter.appendDocComment
 internal data class ObservableSuspendContext(
     val generator: SuspendFunctionGenerator,
     val scan: SuspendScanResult,
+    val genericBridgeIds: Map<Pair<String, SuspendFunctionDecl>, String> = emptyMap(),
 )
 
 /** The `Result` / `Either` / `@Throws` bridge whose wrappers forwarded members call. */
@@ -69,6 +70,7 @@ internal class ObservableGenerator(
         interfaceNames: Set<String> = emptySet(),
         hiddenSealedEnumMap: Map<String, String> = emptyMap(),
         hiddenKotlinEnumMap: Map<String, String> = emptyMap(),
+        subtypeHiddenSwiftNames: Map<String, String> = emptyMap(),
         renamedTypeMap: Map<String, String> = emptyMap(),
         valueClassMap: Map<String, BridgedValueClassSpec> = emptyMap(),
         apiNotes: ApiNotesBuilder? = null,
@@ -125,6 +127,7 @@ internal class ObservableGenerator(
                     interfaceNames = interfaceNames,
                     hiddenSealedEnumMap = hiddenSealedEnumMap,
                     hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
                     renamedTypeMap = renamedTypeMap,
                     valueClassMap = valueClassMap,
                     usedFoundationTypes = usedFoundationTypes,
@@ -147,10 +150,11 @@ internal class ObservableGenerator(
         private val resultThrows: ObservableResultThrowsContext?,
         private val memberPropertyRenames: Map<Pair<String, String>, String>,
         private val memberFunctionRenames: Map<Pair<String, String>, ParsedSwiftFunctionName>,
-        hierarchies: List<SealedHierarchy>,
+        private val hierarchies: List<SealedHierarchy>,
         private val interfaceNames: Set<String>,
         private val hiddenSealedEnumMap: Map<String, String>,
         private val hiddenKotlinEnumMap: Map<String, String>,
+        private val subtypeHiddenSwiftNames: Map<String, String>,
         private val renamedTypeMap: Map<String, String>,
         private val valueClassMap: Map<String, BridgedValueClassSpec>,
         private val usedFoundationTypes: MutableSet<FoundationTypeKind>?,
@@ -456,23 +460,30 @@ internal class ObservableGenerator(
                 appendDocComment(fnDoc, indent = "    ")
                 append(rendered)
             }
-            // 6b. `suspend` functions bridged only onto concrete subclasses: matching top-level extensions, and
-            // members of a traced generic superclass that use its type parameters (the superclass can't forward those).
+            // 6b. `suspend` functions bridged via extensions or fallback generic superclass specializations.
+            val constrainedExtensions = mutableListOf<Pair<SuspendFunctionDecl, SuspendFunctionOwner>>()
             if (suspend != null) {
                 val suspendOwner = suspend.scan.owners.firstOrNull { it.fqName == fq }
                 if (suspendOwner != null) {
                     for (decl in suspendOwner.functions) {
                         val arity = decl.params.size
+                        if (decl.extensionPackageName != null && decl.receiverTypeParamConstraints.isNotEmpty()) {
+                            if (!decl.usesOwnerTypeParams || (suspendOwner.fqName to decl) in suspend.genericBridgeIds) {
+                                constrainedExtensions += decl to suspendOwner
+                            }
+                            continue
+                        }
                         if (decl.extensionPackageName == null && !isSuspendMemberOfAncestor(decl)) continue
                         if (isSuspendForwardedByAncestor(decl, suspend)) continue
                         if (!emittedSuspendSignatures.add(suspendSignatureKey(decl))) continue
+                        val rendered = renderSuspendDecl(decl, suspendOwner, suspend) ?: continue
                         appendLine()
                         if (decl.extensionPackageName == null) {
                             val fnDoc = (listOf(fq) + observableAncestors)
                                 .firstNotNullOfOrNull { kdoc.functionDoc(it, decl.name, arity) }
                             appendDocComment(fnDoc, indent = "    ")
                         }
-                        append(renderSuspendDecl(decl, suspendOwner, suspend))
+                        append(rendered)
                     }
                 }
             }
@@ -573,6 +584,47 @@ internal class ObservableGenerator(
             }
 
             appendLine("}")
+
+            if (constrainedExtensions.isNotEmpty() && suspend != null) {
+                val grouped = linkedMapOf<String, MutableList<Pair<SuspendFunctionDecl, SuspendFunctionOwner>>>()
+                for (pair in constrainedExtensions) {
+                    val whereClause = buildWhereClause(pair.first.receiverTypeParamConstraints) ?: continue
+                    grouped.getOrPut(whereClause) { mutableListOf() } += pair
+                }
+                for ((whereClause, items) in grouped) {
+                    appendLine()
+                    appendLine("public extension $swiftName where $whereClause {")
+                    for ((index, pair) in items.withIndex()) {
+                        val (decl, owner) = pair
+                        val rendered = renderSuspendDecl(decl, owner, suspend, visibilityPrefix = "") ?: continue
+                        if (index > 0) appendLine()
+                        append(rendered)
+                    }
+                    appendLine("}")
+                }
+            }
+        }
+
+        private fun buildWhereClause(constraints: Map<String, List<KotlinTypeRef>>): String? {
+            val parts = mutableListOf<String>()
+            for ((paramName, bounds) in constraints) {
+                for (boundRef in bounds) {
+                    val swiftBound = KotlinObjCNaming.mapTypeToSwift(
+                        typeRef = boundRef,
+                        parentTypeParamNames = emptySet(),
+                        interfaceNames = emptySet(),
+                        hiddenSealedEnumMap = hiddenSealedEnumMap,
+                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                        bitSize = bitSize,
+                        unboxPrimitives = refinePrimitives,
+                        foundationConfig = ownerFoundation,
+                        renamedTypeMap = renamedTypeMap,
+                        valueClassMap = valueClassMap,
+                    )
+                    parts += "$paramName: $swiftBound"
+                }
+            }
+            return parts.distinct().takeIf { it.isNotEmpty() }?.joinToString(", ")
         }
 
         private fun suspendSignatureKey(decl: SuspendFunctionDecl): Pair<String, List<String>> =
@@ -596,10 +648,51 @@ internal class ObservableGenerator(
 
         /** Whether a generated superclass already forwards this `suspend` function, so this class inherits it in Swift. */
         private fun isSuspendForwardedByAncestor(decl: SuspendFunctionDecl, ctx: ObservableSuspendContext): Boolean {
-            val targetKey = suspendSignatureKey(decl)
-            return ctx.scan.owners.any { owner ->
-                owner.fqName in observableAncestors && owner.functions.any { suspendSignatureKey(it) == targetKey }
+            val forwardedDirectly = ctx.scan.owners.any { owner ->
+                if (owner.fqName !in observableAncestors) return@any false
+                val ancTypeParams = owner.typeParameters.toSet()
+                owner.functions.any { ancFn ->
+                    if (ancFn.usesOwnerTypeParams && (owner.fqName to ancFn) !in ctx.genericBridgeIds) return@any false
+                    ancFn.name == decl.name &&
+                        ancFn.params.size == decl.params.size &&
+                        ancFn.params.zip(decl.params).all { (ancParam, subParam) ->
+                            KotlinObjCNaming.containsTypeParam(ancParam.type, ancTypeParams) ||
+                                map(ancParam.type) == map(subParam.type)
+                        }
+                }
             }
+            if (forwardedDirectly) return true
+            // Also check `suspend` functions inherited by an observable ancestor from a non-traced interface/supertype
+            // (e.g. `Loadable.load()` forwarded on `BaseViewModel` via `declaringOwnerFqName`).
+            return observableAncestors.any { ancestor ->
+                val ancType = allTypesByFqName[ancestor] ?: return@any false
+                val ancTypeParams = ancType.typeParameters.toSet()
+                ancType.functions.any { ancFn ->
+                    if (!ancFn.isSuspend || ancFn.declaringOwnerFqName == null) return@any false
+                    if (ancFn.name != decl.name || ancFn.params.size != decl.params.size) return@any false
+                    val paramsMatch = ancFn.params.zip(decl.params).all { (ancParam, subParam) ->
+                        KotlinObjCNaming.containsTypeParam(ancParam.type, ancTypeParams) ||
+                            map(ancParam.type) == map(subParam.type)
+                    }
+                    if (!paramsMatch) return@any false
+                    val declOwner = ctx.scan.owners.firstOrNull { it.fqName == ancFn.declaringOwnerFqName } ?: return@any false
+                    matchSuspendDecl(ancFn, declOwner) != null
+                }
+            }
+        }
+
+        private fun findSuspendOwnerAndDecl(
+            fn: ObservableFunction,
+            ctx: ObservableSuspendContext,
+        ): Pair<SuspendFunctionOwner, SuspendFunctionDecl>? {
+            val directOwner = ctx.scan.owners.firstOrNull { it.fqName == fq }
+            if (directOwner != null) {
+                matchSuspendDecl(fn, directOwner)?.let { return directOwner to it }
+            }
+            val declaringFq = fn.declaringOwnerFqName ?: return null
+            val declaringOwner = ctx.scan.owners.firstOrNull { it.fqName == declaringFq } ?: return null
+            val decl = matchSuspendDecl(fn, declaringOwner) ?: return null
+            return declaringOwner to decl
         }
 
         private fun matchSuspendDecl(fn: ObservableFunction, owner: SuspendFunctionOwner): SuspendFunctionDecl? {
@@ -622,17 +715,8 @@ internal class ObservableGenerator(
             return when {
                 fn.isSuspend -> {
                     val ctx = suspend ?: return null
-                    if (ownerTypeParamSet.isNotEmpty() && (
-                            fn.params.any { KotlinObjCNaming.containsTypeParam(it.type, ownerTypeParamSet) } ||
-                                (fn.returnType != null && KotlinObjCNaming.containsTypeParam(fn.returnType, ownerTypeParamSet))
-                            )
-                    ) {
-                        return null
-                    }
-                    val owner = ctx.scan.owners.firstOrNull { it.fqName == fq }
-                        ?: fn.declaringOwnerFqName?.let { declFq -> ctx.scan.owners.firstOrNull { it.fqName == declFq } }
-                        ?: return null
-                    val decl = matchSuspendDecl(fn, owner) ?: return null
+                    val (owner, decl) = findSuspendOwnerAndDecl(fn, ctx) ?: return null
+                    if (decl.usesOwnerTypeParams && (owner.fqName to decl) !in ctx.genericBridgeIds) return null
                     if (!emittedSuspendSignatures.add(suspendSignatureKey(decl))) return null
                     renderSuspendDecl(decl, owner, ctx)
                 }
@@ -742,7 +826,26 @@ internal class ObservableGenerator(
             decl: SuspendFunctionDecl,
             owner: SuspendFunctionOwner,
             ctx: ObservableSuspendContext,
-        ): String {
+            visibilityPrefix: String = "public ",
+        ): String? {
+            if (decl.usesOwnerTypeParams) {
+                val bridgeId = ctx.genericBridgeIds[owner.fqName to decl] ?: return null
+                return ctx.generator.renderGenericObservableMethod(
+                    decl = decl,
+                    owner = owner,
+                    bridgeId = bridgeId,
+                    scanResult = ctx.scan,
+                    hierarchies = hierarchies,
+                    interfaceNames = interfaceNames,
+                    hiddenSealedEnumMap = hiddenSealedEnumMap,
+                    hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                    subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                    renamedTypeMap = renamedTypeMap,
+                    valueClassMap = valueClassMap,
+                    usedFoundationTypes = usedFoundationTypes,
+                    visibilityPrefix = visibilityPrefix,
+                )
+            }
             val isolation = if (decl.params.any { it.name == "isolation" }) "_kssIsolation" else "isolation"
             val params = paramsSignature(decl.params, decl.swiftName)
             val fullParams = listOf(params, "$isolation: isolated (any Actor)? = #isolation").filter { it.isNotEmpty() }.joinToString(", ")
@@ -751,7 +854,7 @@ internal class ObservableGenerator(
                 decl, owner, ctx.scan, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap,
             )
             val args = listOf(callArguments(decl.params, decl.swiftName), "$isolation: $isolation").filter { it.isNotEmpty() }.joinToString(", ")
-            return method(name, fullParams, clause, "try await kotlinObject.$name($args)")
+            return method(name, fullParams, clause, "try await kotlinObject.$name($args)", visibilityPrefix)
         }
 
         private fun recordFoundation(typeRef: KotlinTypeRef) {
@@ -760,9 +863,15 @@ internal class ObservableGenerator(
             }
         }
 
-        private fun method(name: String, params: String, clause: String, body: String): String = buildString {
+        private fun method(
+            name: String,
+            params: String,
+            clause: String,
+            body: String,
+            visibilityPrefix: String = "public ",
+        ): String = buildString {
             val effects = if (clause.isEmpty()) "" else " $clause"
-            appendLine("    public func $name($params)$effects {")
+            appendLine("    ${visibilityPrefix}func $name($params)$effects {")
             appendLine("        $body")
             appendLine("    }")
         }
@@ -868,16 +977,14 @@ internal class ObservableGenerator(
             return result
         }
 
-        private fun isNonObjCSwiftType(ref: KotlinTypeRef): Boolean {
-            if (ref.isFunctionType || ref.isStarProjection) return true
-            val simple = ref.name.substringAfterLast('.')
-            if (ref.name in hiddenSealedEnumMap || simple in hiddenSealedEnumMap) return true
-            if (ref.name in hiddenKotlinEnumMap || simple in hiddenKotlinEnumMap) return true
-            if (ref.name in valueClassMap || simple in valueClassMap) return true
-            if (KotlinObjCNaming.primitiveSpec(simple, bitSize) != null) return true
-            if (FoundationBridge.specFor(ref, ownerFoundation) != null) return true
-            return simple in NON_OBJC_SWIFT_BUILTINS
-        }
+        private fun isNonObjCSwiftType(ref: KotlinTypeRef): Boolean = isNonObjCSwiftType(
+            ref = ref,
+            bitSize = bitSize,
+            ownerFoundation = ownerFoundation,
+            hiddenSealedEnumMap = hiddenSealedEnumMap,
+            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+            valueClassMap = valueClassMap,
+        )
 
         private fun map(type: KotlinTypeRef, insideSwiftGeneric: Boolean = false): String = KotlinObjCNaming.mapTypeToSwift(
             typeRef = type,
@@ -958,6 +1065,24 @@ internal class ObservableGenerator(
             "Collection", "MutableCollection", "Iterable", "MutableIterable",
             "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "BooleanArray", "CharArray",
         )
+
+        internal fun isNonObjCSwiftType(
+            ref: KotlinTypeRef,
+            bitSize: PlatformBitSize,
+            ownerFoundation: FoundationConfig,
+            hiddenSealedEnumMap: Map<String, String>,
+            hiddenKotlinEnumMap: Map<String, String>,
+            valueClassMap: Map<String, BridgedValueClassSpec>,
+        ): Boolean {
+            if (ref.isFunctionType || ref.isStarProjection) return true
+            val simple = ref.name.substringAfterLast('.')
+            if (ref.name in hiddenSealedEnumMap || simple in hiddenSealedEnumMap) return true
+            if (ref.name in hiddenKotlinEnumMap || simple in hiddenKotlinEnumMap) return true
+            if (ref.name in valueClassMap || simple in valueClassMap) return true
+            if (KotlinObjCNaming.primitiveSpec(simple, bitSize) != null) return true
+            if (FoundationBridge.specFor(ref, ownerFoundation) != null) return true
+            return simple in NON_OBJC_SWIFT_BUILTINS
+        }
 
         /** Generates the plugin-owned `@Observable` marker annotation for Kotlin consumers. */
         fun generateKotlinAnnotation(): String = """

@@ -108,7 +108,7 @@ class ResultThrowsGeneratorTest {
                 suspendSwift,
                 "func chargeAsync(amount: Int, isolation: isolated (any Actor)? = #isolation) async throws(KotlinSuspendError<PaymentError>) -> Receipt {",
             )
-            assertContains(suspendSwift, "private func _kotlinSwiftAwaitTyped<Value, Failure: Error>(")
+            assertContains(suspendSwift, "internal func _kotlinSwiftAwaitTyped<Value, Failure: Error>(")
             assertContains(rtSwift, "public enum KotlinSuspendError<Failure: Error>: Error {")
             assertContains(rtSwift, "extension KotlinSuspendError: Sendable where Failure: Sendable {}")
         }

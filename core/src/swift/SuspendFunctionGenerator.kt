@@ -22,6 +22,8 @@ internal data class GeneratedSuspendArtifacts(
     val kotlinBridgeContent: String?,
     val collectedErrorSwiftTypes: Set<String> = emptySet(),
     val usedKotlinSuspendError: Boolean = false,
+    /** Maps `(ownerFqName, decl)` to its generated `KotlinSwiftSuspendBridge` method name for generic observable owners. */
+    val genericBridgeIds: Map<Pair<String, SuspendFunctionDecl>, String> = emptyMap(),
 )
 
 private sealed interface SuspendReturnBridge {
@@ -76,6 +78,7 @@ internal class SuspendFunctionGenerator(
         usedFoundationTypes: MutableSet<FoundationTypeKind>? = null,
         useKotlinxDatetimeInstant: Boolean = false,
         kdoc: KDocIndex = KDocIndex.EMPTY,
+        observableAncestorsByFqName: Map<String, Set<String>> = emptyMap(),
     ): GeneratedSuspendArtifacts {
         val owners = scanResult.owners.filter { owner ->
             when (owner.kind) {
@@ -99,11 +102,13 @@ internal class SuspendFunctionGenerator(
         // a scanned non-generic base class/interface hide their Obj-C selector without duplicating
         // a Swift extension method (Swift forbids overriding non-@objc extension declarations).
         val declaredByNonGenericOwner = mutableMapOf<String, MutableSet<Pair<String, Int>>>()
+        val declaredByGenericOwner = mutableMapOf<String, MutableSet<Pair<String, Int>>>()
         for (owner in owners) {
-            if (owner.kind == SuspendOwnerKind.TOP_LEVEL || owner.isGeneric) continue
-            val set = declaredByNonGenericOwner.getOrPut(owner.fqName) { mutableSetOf() }
+            if (owner.kind == SuspendOwnerKind.TOP_LEVEL) continue
+            val targetMap = if (owner.isGeneric) declaredByGenericOwner else declaredByNonGenericOwner
+            val set = targetMap.getOrPut(owner.fqName) { mutableSetOf() }
             for (fn in owner.functions) {
-                if (!fn.isOverride) {
+                if (!fn.isOverride && fn.extensionPackageName == null) {
                     set += fn.name to fn.params.size
                 }
             }
@@ -113,6 +118,7 @@ internal class SuspendFunctionGenerator(
         val hiddenBaseMethods = mutableSetOf<Pair<String, String>>()
         val bridgedByOwner = linkedMapOf<SuspendFunctionOwner, MutableList<BridgedSuspendEntry>>()
         val allBridgedEntries = mutableListOf<BridgedSuspendEntry>()
+        val genericBridgeIds = linkedMapOf<Pair<String, SuspendFunctionDecl>, String>()
 
         for (owner in owners) {
             val isHiddenSealed = owner.kind == SuspendOwnerKind.SEALED && owner.fqName in hiddenSealedEnumMap
@@ -166,8 +172,14 @@ internal class SuspendFunctionGenerator(
                 }
 
                 // Skip emitting a duplicate Swift extension for overrides already emitted on a scanned
-                // non-generic base class or interface.
-                if (fn.isOverride && hasNonGenericAncestorDeclaring(owner.fqName, fn.name, fn.params.size, scanResult.supertypeMap, declaredByNonGenericOwner)) {
+                // non-generic base class/interface, or on a traced generic `@Observable` ancestor.
+                if (fn.isOverride && (
+                        hasNonGenericAncestorDeclaring(owner.fqName, fn.name, fn.params.size, scanResult.supertypeMap, declaredByNonGenericOwner) ||
+                            observableAncestorsByFqName[owner.fqName].orEmpty().any { ancFq ->
+                                declaredByGenericOwner[ancFq]?.contains(fn.name to fn.params.size) == true
+                            }
+                        )
+                ) {
                     continue
                 }
 
@@ -238,6 +250,9 @@ internal class SuspendFunctionGenerator(
                 )
                 bridgedByOwner.getOrPut(owner) { mutableListOf() } += entry
                 allBridgedEntries += entry
+                if (fn.usesOwnerTypeParams) {
+                    genericBridgeIds[owner.fqName to fn] = bridgeId
+                }
             }
         }
 
@@ -301,6 +316,7 @@ internal class SuspendFunctionGenerator(
             kotlinBridgeContent = kotlinBridgeContent,
             collectedErrorSwiftTypes = collectedErrorSwiftTypes,
             usedKotlinSuspendError = usedKotlinSuspendError,
+            genericBridgeIds = genericBridgeIds,
         )
     }
 
@@ -320,6 +336,10 @@ internal class SuspendFunctionGenerator(
     ): SuspendReturnBridge {
         val rb = classifyReturnBridge(fn.returnType, owner, scanResult)
         if (rb !is SuspendReturnBridge.Either) return rb
+        val ownerTpSet = if (fn.usesOwnerTypeParams) owner.typeParameters.toSet() else emptySet()
+        if (ownerTpSet.isNotEmpty() && KotlinObjCNaming.containsTypeParam(rb.failureType, ownerTpSet)) {
+            return SuspendReturnBridge.Standard
+        }
         val failureSwift = mapSwift(rb.failureType, owner, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap)
         return if (ResultThrowsGenerator.canConformToSwiftError(failureSwift)) rb else SuspendReturnBridge.Standard
     }
@@ -333,9 +353,10 @@ internal class SuspendFunctionGenerator(
         renamedTypeMap: Map<String, String>,
         valueClassMap: Map<String, BridgedValueClassSpec>,
         insideSwiftGeneric: Boolean = false,
+        parentTypeParamNames: Set<String> = emptySet(),
     ): String = KotlinObjCNaming.mapTypeToSwift(
         typeRef = typeRef,
-        parentTypeParamNames = emptySet(),
+        parentTypeParamNames = parentTypeParamNames,
         interfaceNames = interfaceNames,
         hiddenSealedEnumMap = hiddenSealedEnumMap,
         hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -372,8 +393,9 @@ internal class SuspendFunctionGenerator(
         renamedTypeMap: Map<String, String>,
         valueClassMap: Map<String, BridgedValueClassSpec>,
     ): String {
+        val ownerTpSet = if (fn.usesOwnerTypeParams) owner.typeParameters.toSet() else emptySet()
         fun map(t: KotlinTypeRef, generic: Boolean) =
-            mapSwift(t, owner, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap, generic)
+            mapSwift(t, owner, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap, generic, ownerTpSet)
         return when (val rb = effectiveReturnBridge(fn, owner, scanResult, interfaceNames, hiddenSealedEnumMap, hiddenKotlinEnumMap, renamedTypeMap, valueClassMap)) {
             is SuspendReturnBridge.KotlinResult ->
                 "async throws -> Result<${rb.successType?.let { map(it, true) } ?: "Void"}, any Error>"
@@ -474,7 +496,9 @@ internal class SuspendFunctionGenerator(
         appendLine()
         append(renderSuspendRuntime(includeTypedAwaitHelper))
 
-        for ((owner, entries) in bridgedByOwner) {
+        for ((owner, allEntries) in bridgedByOwner) {
+            val entries = allEntries.filterNot { it.fn.usesOwnerTypeParams }
+            if (entries.isEmpty()) continue
             val ownerFoundation = ownerFoundationConfig(owner)
             val allowStripDoPrefix = stripDoPrefix && !isExcluded(owner, cleanNamingExcludes)
             val defaultTranslator = SwiftDefaultValueTranslator(
@@ -645,7 +669,7 @@ internal class SuspendFunctionGenerator(
         }
 
         @inline(__always)
-        private func _kotlinSwiftAwaitTyped<Value, Failure: Error>(
+        internal func _kotlinSwiftAwaitTyped<Value, Failure: Error>(
             isolation: isolated (any Actor)? = #isolation,
             _ start: (
                 _ onSuccess: @escaping (Value) -> Void,
@@ -759,7 +783,7 @@ internal class SuspendFunctionGenerator(
         }
 
         @inline(__always)
-        private func _kotlinSwiftAwait<Value>(
+        internal func _kotlinSwiftAwait<Value>(
             isolation: isolated (any Actor)? = #isolation,
             _ start: (
                 _ onSuccess: @escaping (Value) -> Void,
@@ -794,6 +818,77 @@ internal class SuspendFunctionGenerator(
         """.trimIndent() + "\n" + typedHelper
     }
 
+    /**
+     * Renders a Swift `async throws` method directly on a generic `@Observable` superclass (or its
+     * constrained `extension`), calling `KotlinSwiftSuspendBridge.shared.<bridgeId>(kssReceiver_: kotlinObject, ...)`.
+     */
+    internal fun renderGenericObservableMethod(
+        decl: SuspendFunctionDecl,
+        owner: SuspendFunctionOwner,
+        bridgeId: String,
+        scanResult: SuspendScanResult,
+        hierarchies: List<SealedHierarchy>,
+        interfaceNames: Set<String>,
+        hiddenSealedEnumMap: Map<String, String>,
+        hiddenKotlinEnumMap: Map<String, String>,
+        subtypeHiddenSwiftNames: Map<String, String>,
+        renamedTypeMap: Map<String, String>,
+        valueClassMap: Map<String, BridgedValueClassSpec>,
+        usedFoundationTypes: MutableSet<FoundationTypeKind>?,
+        visibilityPrefix: String = "public ",
+    ): String {
+        val ownerFoundation = ownerFoundationConfig(owner)
+        val allowStripDoPrefix = stripDoPrefix && !isExcluded(owner, cleanNamingExcludes)
+        val defaultTranslator = SwiftDefaultValueTranslator(
+            bitSize = bitSize,
+            refinePrimitives = refinePrimitives,
+            hiddenSealedEnumMap = hiddenSealedEnumMap,
+            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+            hierarchies = hierarchies,
+            foundationConfig = ownerFoundation,
+            renamedTypeMap = renamedTypeMap,
+            valueClassMap = valueClassMap,
+        )
+        val returnBridge = effectiveReturnBridge(
+            fn = decl,
+            owner = owner,
+            scanResult = scanResult,
+            interfaceNames = interfaceNames,
+            hiddenSealedEnumMap = hiddenSealedEnumMap,
+            hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+            renamedTypeMap = renamedTypeMap,
+            valueClassMap = valueClassMap,
+        )
+        val entry = BridgedSuspendEntry(
+            owner = owner,
+            fn = decl,
+            bridgeId = bridgeId,
+            ownerSwiftName = renamedTypeMap[owner.fqName]
+                ?: KotlinObjCNaming.exportedTypeName(owner.enclosingNames, owner.simpleName),
+            receiverSwiftExpr = "kotlinObject",
+            receiverKotlinType = null,
+            returnBridge = returnBridge,
+        )
+        return buildString {
+            appendSwiftFunction(
+                entry = entry,
+                indent = "    ",
+                visibilityPrefix = visibilityPrefix,
+                allowStripDoPrefix = allowStripDoPrefix,
+                interfaceNames = interfaceNames,
+                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
+                renamedTypeMap = renamedTypeMap,
+                valueClassMap = valueClassMap,
+                defaultTranslator = defaultTranslator,
+                ownerFoundation = ownerFoundation,
+                usedFoundationTypes = usedFoundationTypes,
+                ownerTypeParamNames = owner.typeParameters.toSet(),
+            )
+        }
+    }
+
     private fun StringBuilder.appendSwiftFunction(
         entry: BridgedSuspendEntry,
         indent: String,
@@ -808,6 +903,7 @@ internal class SuspendFunctionGenerator(
         defaultTranslator: SwiftDefaultValueTranslator,
         ownerFoundation: FoundationConfig,
         usedFoundationTypes: MutableSet<FoundationTypeKind>?,
+        ownerTypeParamNames: Set<String> = emptySet(),
     ) {
         val fn = entry.fn
         if (usedFoundationTypes != null) {
@@ -848,7 +944,7 @@ internal class SuspendFunctionGenerator(
             mapType = { typeRef ->
                 KotlinObjCNaming.mapTypeToSwift(
                     typeRef = typeRef,
-                    parentTypeParamNames = emptySet(),
+                    parentTypeParamNames = ownerTypeParamNames,
                     interfaceNames = interfaceNames,
                     hiddenSealedEnumMap = hiddenSealedEnumMap,
                     hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -880,6 +976,7 @@ internal class SuspendFunctionGenerator(
                 hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                 foundationConfig = ownerFoundation,
                 valueClassMap = valueClassMap,
+                ownerTypeParamNames = ownerTypeParamNames,
             )
             bridgeArgs += "$pName: $argExpr"
         }
@@ -893,7 +990,7 @@ internal class SuspendFunctionGenerator(
                 val swiftValueType = rb.successType?.let {
                     KotlinObjCNaming.mapTypeToSwift(
                         typeRef = it,
-                        parentTypeParamNames = emptySet(),
+                        parentTypeParamNames = ownerTypeParamNames,
                         interfaceNames = interfaceNames,
                         hiddenSealedEnumMap = hiddenSealedEnumMap,
                         hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -915,6 +1012,7 @@ internal class SuspendFunctionGenerator(
                         hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                         ownerFoundation = ownerFoundation,
                         valueClassMap = valueClassMap,
+                        ownerTypeParamNames = ownerTypeParamNames,
                     )
                     "{ _kssRaw in _kssSuccess(.success($converted)) }"
                 }
@@ -938,7 +1036,7 @@ internal class SuspendFunctionGenerator(
                 val swiftValueType = rb.successType?.let {
                     KotlinObjCNaming.mapTypeToSwift(
                         typeRef = it,
-                        parentTypeParamNames = emptySet(),
+                        parentTypeParamNames = ownerTypeParamNames,
                         interfaceNames = interfaceNames,
                         hiddenSealedEnumMap = hiddenSealedEnumMap,
                         hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -952,7 +1050,7 @@ internal class SuspendFunctionGenerator(
                 } ?: "Void"
                 val swiftFailureType = KotlinObjCNaming.mapTypeToSwift(
                     typeRef = rb.failureType,
-                    parentTypeParamNames = emptySet(),
+                    parentTypeParamNames = ownerTypeParamNames,
                     interfaceNames = interfaceNames,
                     hiddenSealedEnumMap = hiddenSealedEnumMap,
                     hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -969,6 +1067,7 @@ internal class SuspendFunctionGenerator(
                     hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                     ownerFoundation = ownerFoundation,
                     valueClassMap = valueClassMap,
+                    ownerTypeParamNames = ownerTypeParamNames,
                 )
                 if (suspendEitherStyle == SuspendEitherStyle.TYPED_THROWS) {
                     val onSuccessClosure = if (rb.successType == null) {
@@ -981,6 +1080,7 @@ internal class SuspendFunctionGenerator(
                             hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                             ownerFoundation = ownerFoundation,
                             valueClassMap = valueClassMap,
+                            ownerTypeParamNames = ownerTypeParamNames,
                         )
                         "{ _kssRaw in _kssSuccess($converted) }"
                     }
@@ -1011,6 +1111,7 @@ internal class SuspendFunctionGenerator(
                             hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                             ownerFoundation = ownerFoundation,
                             valueClassMap = valueClassMap,
+                            ownerTypeParamNames = ownerTypeParamNames,
                         )
                         "{ _kssRaw in _kssSuccess(.success($converted)) }"
                     }
@@ -1039,7 +1140,7 @@ internal class SuspendFunctionGenerator(
                         val (flowKind, elemType) = flowReturn
                         val swiftElem = KotlinObjCNaming.mapTypeToSwift(
                             typeRef = elemType,
-                            parentTypeParamNames = emptySet(),
+                            parentTypeParamNames = ownerTypeParamNames,
                             interfaceNames = interfaceNames,
                             hiddenSealedEnumMap = hiddenSealedEnumMap,
                             hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -1055,7 +1156,7 @@ internal class SuspendFunctionGenerator(
                     else -> {
                         val rType = KotlinObjCNaming.mapTypeToSwift(
                             typeRef = fn.returnType,
-                            parentTypeParamNames = emptySet(),
+                            parentTypeParamNames = ownerTypeParamNames,
                             interfaceNames = interfaceNames,
                             hiddenSealedEnumMap = hiddenSealedEnumMap,
                             hiddenKotlinEnumMap = hiddenKotlinEnumMap,
@@ -1079,6 +1180,7 @@ internal class SuspendFunctionGenerator(
                             hiddenKotlinEnumMap = hiddenKotlinEnumMap,
                             ownerFoundation = ownerFoundation,
                             valueClassMap = valueClassMap,
+                            ownerTypeParamNames = ownerTypeParamNames,
                         )
                         "{ _kssRaw in _kssSuccess($converted) }"
                     }
@@ -1115,7 +1217,11 @@ internal class SuspendFunctionGenerator(
         hiddenKotlinEnumMap: Map<String, String>,
         ownerFoundation: FoundationConfig,
         valueClassMap: Map<String, BridgedValueClassSpec>,
+        ownerTypeParamNames: Set<String> = emptySet(),
     ): String {
+        if (ownerTypeParamNames.isNotEmpty() && KotlinObjCNaming.containsTypeParam(returnType, ownerTypeParamNames)) {
+            return if (returnType.isNullable) "_kotlinSwiftOptionalCast($expr)" else "_kotlinSwiftCast($expr)"
+        }
         val simple = returnType.name.substringAfterLast('.')
 
         // 1. Primitives: always boxed in Kotlin `Function1<T, Unit>`.
@@ -1268,30 +1374,119 @@ internal class SuspendFunctionGenerator(
         for (entry in entries) {
             val owner = entry.owner
             val fn = entry.fn
+            val ownerTpSet = if (fn.usesOwnerTypeParams) owner.typeParameters.toSet() else emptySet()
+            val effectiveBounds = if (fn.receiverTypeParamConstraints.isEmpty()) {
+                owner.typeParameterBounds
+            } else {
+                owner.typeParameterBounds + fn.receiverTypeParamConstraints
+            }
+            val erasedBounds = if (ownerTpSet.isNotEmpty()) {
+                SuspendFunctionParser.resolveErasedTypeParamBounds(owner.typeParameters, effectiveBounds)
+                    ?: owner.typeParameters.associateWith { KotlinTypeRef("Any", isNullable = true) }
+            } else {
+                emptyMap()
+            }
+
+            fun substituteBounds(ref: KotlinTypeRef): KotlinTypeRef {
+                erasedBounds[ref.name]?.let { bound ->
+                    return bound.copy(isNullable = bound.isNullable || ref.isNullable)
+                }
+                return ref.copy(typeArguments = ref.typeArguments.map { substituteBounds(it) })
+            }
+
+            fun resolveBoundType(ref: KotlinTypeRef): String =
+                resolveKotlinType(substituteBounds(ref), owner, scanResult, useKotlinxDatetimeInstant)
+
+            fun resolveBridgeParamType(ref: KotlinTypeRef): String {
+                if (ownerTpSet.isEmpty() || !KotlinObjCNaming.containsTypeParam(ref, ownerTpSet)) {
+                    return resolveKotlinType(ref, owner, scanResult, useKotlinxDatetimeInstant)
+                }
+                if (ref.isTypedFunctionType) {
+                    val pStr = ref.functionParamTypes.joinToString(", ") { pt ->
+                        if (KotlinObjCNaming.containsTypeParam(pt, ownerTpSet)) "Any?"
+                        else resolveKotlinType(pt, owner, scanResult, useKotlinxDatetimeInstant)
+                    }
+                    val rt = ref.functionReturnType!!
+                    val rStr = if (KotlinObjCNaming.containsTypeParam(rt, ownerTpSet)) "Any?"
+                    else resolveKotlinType(rt, owner, scanResult, useKotlinxDatetimeInstant)
+                    val fnSig = "($pStr) -> $rStr"
+                    return if (ref.isNullable) "($fnSig)?" else fnSig
+                }
+                return "Any?"
+            }
+
+            fun resolveBridgeCallbackType(ref: KotlinTypeRef, allowFlowCovariance: Boolean = false): String {
+                if (ownerTpSet.isEmpty() || !KotlinObjCNaming.containsTypeParam(ref, ownerTpSet)) {
+                    return resolveKotlinType(ref, owner, scanResult, useKotlinxDatetimeInstant)
+                }
+                if (allowFlowCovariance) {
+                    detectFlowReturn(ref)?.let { (flowKind, _) ->
+                        val kotlinFlowName = when (flowKind) {
+                            FlowKind.FLOW -> "kotlinx.coroutines.flow.Flow"
+                            FlowKind.SHARED_FLOW -> "kotlinx.coroutines.flow.SharedFlow"
+                            FlowKind.STATE_FLOW -> "kotlinx.coroutines.flow.StateFlow"
+                        }
+                        return "$kotlinFlowName<Any?>"
+                    }
+                }
+                return "Any?"
+            }
+
             val params = mutableListOf<String>()
             if (entry.receiverKotlinType != null) {
                 params += "kssReceiver_: ${entry.receiverKotlinType}"
             }
             for (p in fn.params) {
-                val pType = resolveKotlinType(p.type, owner, scanResult, useKotlinxDatetimeInstant)
-                params += "${p.name}: $pType"
+                params += "${p.name}: ${resolveBridgeParamType(p.type)}"
             }
 
-            val callArgs = fn.params.joinToString(", ") { it.name }
+            val callArgs = fn.params.joinToString(", ") { p ->
+                if (ownerTpSet.isEmpty() || !KotlinObjCNaming.containsTypeParam(p.type, ownerTpSet)) {
+                    p.name
+                } else if (p.type.isTypedFunctionType) {
+                    val paramNames = p.type.functionParamTypes.indices.map { "_kssP$it" }
+                    val paramHeader = if (paramNames.isEmpty()) "" else "${paramNames.joinToString(", ")} -> "
+                    val rt = p.type.functionReturnType!!
+                    fun wrapLambda(fnRef: String): String {
+                        val invoke = "$fnRef(${paramNames.joinToString(", ")})"
+                        val body = if (KotlinObjCNaming.containsTypeParam(rt, ownerTpSet)) {
+                            val target = resolveBoundType(rt)
+                            if (target == "Any?") invoke else "$invoke as $target"
+                        } else {
+                            invoke
+                        }
+                        return "{ $paramHeader$body }"
+                    }
+                    if (p.type.isNullable) {
+                        "${p.name}?.let { _kssFn -> ${wrapLambda("_kssFn")} }"
+                    } else {
+                        wrapLambda(p.name)
+                    }
+                } else {
+                    val target = resolveBoundType(p.type)
+                    if (target == "Any?") p.name else "${p.name} as $target"
+                }
+            }
+            val receiverCallExpr = if (ownerTpSet.isNotEmpty() && owner.isGeneric) {
+                val typeArgs = owner.typeParameters.joinToString(", ") { tp ->
+                    resolveKotlinType(erasedBounds.getValue(tp), owner, scanResult, useKotlinxDatetimeInstant)
+                }
+                "(kssReceiver_ as ${owner.fqName}<$typeArgs>)"
+            } else {
+                "kssReceiver_"
+            }
             val callExpr = when {
                 owner.kind == SuspendOwnerKind.TOP_LEVEL -> {
                     val target = if (owner.packageName.isNotEmpty()) "${owner.packageName}.${fn.name}" else fn.name
                     "$target($callArgs)"
                 }
                 entry.valueClassSpec != null -> "${owner.fqName}(kssReceiver_).${fn.name}($callArgs)"
-                else -> "kssReceiver_.${fn.name}($callArgs)"
+                else -> "$receiverCallExpr.${fn.name}($callArgs)"
             }
 
             when (val rb = entry.returnBridge) {
                 is SuspendReturnBridge.KotlinResult -> {
-                    val retKotlinType = rb.successType?.let {
-                        resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
-                    }
+                    val retKotlinType = rb.successType?.let { resolveBridgeCallbackType(it) }
                     params += if (retKotlinType != null) "kssOnSuccess_: ($retKotlinType) -> Unit" else "kssOnSuccess_: () -> Unit"
                     params += "kssOnResultFailure_: (Throwable) -> Unit"
                     params += "kssOnFailure_: (Throwable) -> Unit"
@@ -1314,9 +1509,7 @@ internal class SuspendFunctionGenerator(
                     appendLine("    }")
                 }
                 is SuspendReturnBridge.Either -> {
-                    val retKotlinType = rb.successType?.let {
-                        resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
-                    }
+                    val retKotlinType = rb.successType?.let { resolveBridgeCallbackType(it) }
                     val failKotlinType = resolveKotlinType(rb.failureType, owner, scanResult, useKotlinxDatetimeInstant)
                     params += if (retKotlinType != null) "kssOnSuccess_: ($retKotlinType) -> Unit" else "kssOnSuccess_: () -> Unit"
                     params += "kssOnResultFailure_: ($failKotlinType) -> Unit"
@@ -1338,9 +1531,7 @@ internal class SuspendFunctionGenerator(
                     appendLine("    }")
                 }
                 SuspendReturnBridge.Standard -> {
-                    val retKotlinType = fn.returnType?.let {
-                        resolveKotlinType(it, owner, scanResult, useKotlinxDatetimeInstant)
-                    }
+                    val retKotlinType = fn.returnType?.let { resolveBridgeCallbackType(it, allowFlowCovariance = true) }
                     if (retKotlinType != null) {
                         params += "kssOnSuccess_: ($retKotlinType) -> Unit"
                     } else {

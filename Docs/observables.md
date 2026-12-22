@@ -108,7 +108,7 @@ By default (`traceInheritance: false`), each bridged class is generated as a sta
 When `traceInheritance: true` is enabled:
 - Every scanned Kotlin superclass of a bridged class (stopping before interfaces and third-party library classes such as `androidx.lifecycle.ViewModel`) is also generated as an observable Swift base class.
 - Generated Swift subclasses inherit directly from that base class (`public final class PostsViewModel: BaseViewModel<PostsState, PostsEvent, PostsEffect>`) without duplicating inherited `StateFlow`s, methods, or `deinit` cleanup.
-- `suspend` functions that use a generic base class's type parameters (`suspend fun setEvent(event: Event, until: (State) -> Boolean)`) are generated on each first concrete subclass, with its concrete types, instead of on the base class. Call them on the subclass; they are not available in `extension BaseViewModel`.
+- `suspend` functions on a generic base class (including those using the base class's type parameters, such as `suspend fun setEvent(event: Event, until: (State) -> Boolean)`) and eligible top-level `suspend` extensions targeting it are generated once on the base class (or a constrained `extension BaseViewModel where ...`) and inherited by every subclass, so they are also available in `extension BaseViewModel`.
 - Swift extensions can target the shared base class (`extension BaseViewModel { ... }`).
 
 ## How It Works

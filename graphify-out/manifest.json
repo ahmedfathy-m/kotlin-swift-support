@@ -84,10 +84,10 @@
     "semantic_hash": "40ee52ed6cf16fca643328c9b3e6e3d2"
   },
   "core/src/model/SuspendFunctionModel.kt": {
-    "mtime": 1797694933.9452717,
-    "seen": 1797762933.438818,
-    "ast_hash": "94f63313b13fc2c10886f08c03da64ac",
-    "semantic_hash": "94f63313b13fc2c10886f08c03da64ac"
+    "mtime": 1797940095.4744956,
+    "seen": 1797940562.528001,
+    "ast_hash": "4a8f3e4283c6e28d33f71a8057a616ed",
+    "semantic_hash": ""
   },
   "core/src/model/SwiftStructModel.kt": {
     "mtime": 1797855573.50038,
@@ -156,10 +156,10 @@
     "semantic_hash": "eb0e69065ac33b914ec6e6a4be088940"
   },
   "core/src/parser/ObservableParser.kt": {
-    "mtime": 1797695268.0660493,
-    "seen": 1797762933.438824,
-    "ast_hash": "b715ad393e96341c9195cc44afa7754e",
-    "semantic_hash": "b715ad393e96341c9195cc44afa7754e"
+    "mtime": 1797940196.5769699,
+    "seen": 1797940562.528009,
+    "ast_hash": "940664b5e3b627862724216ec7f8ed15",
+    "semantic_hash": ""
   },
   "core/src/parser/ResultThrowsParser.kt": {
     "mtime": 1797694933.9470444,
@@ -180,10 +180,10 @@
     "semantic_hash": "625103c53f7cb06585583c174b1ea763"
   },
   "core/src/parser/SuspendFunctionParser.kt": {
-    "mtime": 1797694933.9476457,
-    "seen": 1797762933.438826,
-    "ast_hash": "5f0e1ad6c5f113ff52b31c4825aa5564",
-    "semantic_hash": "5f0e1ad6c5f113ff52b31c4825aa5564"
+    "mtime": 1797940180.5663288,
+    "seen": 1797940562.528011,
+    "ast_hash": "8be5ca9ed7223246a0708b1412b57284",
+    "semantic_hash": ""
   },
   "core/src/parser/SwiftStructParser.kt": {
     "mtime": 1797694933.947856,
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "core/src/pipeline/SwiftSupportPipeline.kt": {
-    "mtime": 1797855573.5805411,
-    "seen": 1797855756.999184,
-    "ast_hash": "3d9c8084d2cc4c9eb0673a7c41680f0b",
+    "mtime": 1797940423.8183722,
+    "seen": 1797940562.5280142,
+    "ast_hash": "44d1e4dfe2a39fab307f36d9988c7a95",
     "semantic_hash": ""
   },
   "core/src/swift/ApiNotesGenerator.kt": {
@@ -264,9 +264,9 @@
     "semantic_hash": ""
   },
   "core/src/swift/ObservableGenerator.kt": {
-    "mtime": 1797853250.8124928,
-    "seen": 1797853861.054162,
-    "ast_hash": "a5db8951996744d5b8ed5276398168b5",
+    "mtime": 1797940544.9064016,
+    "seen": 1797940562.52802,
+    "ast_hash": "6b9aa19e80c80b3f374291469f11066c",
     "semantic_hash": ""
   },
   "core/src/swift/ResultThrowsGenerator.kt": {
@@ -288,10 +288,10 @@
     "semantic_hash": "d0df368d2b155b5fb04a350e408d7966"
   },
   "core/src/swift/SuspendFunctionGenerator.kt": {
-    "mtime": 1797694933.9501555,
-    "seen": 1797762933.438835,
-    "ast_hash": "b54f89c97d7a9134671b9ac09cb87771",
-    "semantic_hash": "b54f89c97d7a9134671b9ac09cb87771"
+    "mtime": 1797940320.1713362,
+    "seen": 1797940562.528022,
+    "ast_hash": "037e33257c7088c499b8184e51487df5",
+    "semantic_hash": ""
   },
   "core/src/swift/SwiftDefaultValueTranslator.kt": {
     "mtime": 1797694933.9502587,
@@ -312,9 +312,9 @@
     "semantic_hash": ""
   },
   "core/src/swift/SwiftValueBridge.kt": {
-    "mtime": 1797855573.5358617,
-    "seen": 1797855756.9991949,
-    "ast_hash": "bcd9b5843add906ae21844e8910774e8",
+    "mtime": 1797940220.4215832,
+    "seen": 1797940562.528024,
+    "ast_hash": "36869521e4898598b3baa827b05bd180",
     "semantic_hash": ""
   },
   "core/src/swift/TopLevelGenerator.kt": {
@@ -384,9 +384,9 @@
     "semantic_hash": ""
   },
   "core/test/ObservableGeneratorTest.kt": {
-    "mtime": 1797855388.899736,
-    "seen": 1797855756.999202,
-    "ast_hash": "45b9194612beb46d35a926e0a90c2522",
+    "mtime": 1797940528.007287,
+    "seen": 1797940562.528032,
+    "ast_hash": "99c0897ef5126cdad85dbc8bf85b3414",
     "semantic_hash": ""
   },
   "core/test/PrimitiveRefinementTest.kt": {
@@ -396,9 +396,9 @@
     "semantic_hash": "83b79cf141e5f7aae01d2ae4fed8d353"
   },
   "core/test/ResultThrowsGeneratorTest.kt": {
-    "mtime": 1797855388.9082835,
-    "seen": 1797855756.999203,
-    "ast_hash": "cc2017d3841ee41a80a4f25dcbc2cfa3",
+    "mtime": 1797940493.1888044,
+    "seen": 1797940562.528033,
+    "ast_hash": "7c539aba22db294eb743b0b129f09c37",
     "semantic_hash": ""
   },
   "core/test/SealedEnumGeneratorTest.kt": {
@@ -618,9 +618,9 @@
     "semantic_hash": "d7d9af47b6edd93b9c2ac172bbf10f93"
   },
   "Docs/observables.md": {
-    "mtime": 1797772670.7676365,
-    "seen": 1797853861.054197,
-    "ast_hash": "cd56bbd53d51dff64fd586145ae105ec",
+    "mtime": 1797940394.6502151,
+    "seen": 1797940562.528058,
+    "ast_hash": "d69d178c8141593f1847a461029a0199",
     "semantic_hash": ""
   },
   "Docs/primitives.md": {

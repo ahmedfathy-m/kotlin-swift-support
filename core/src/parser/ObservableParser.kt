@@ -129,9 +129,26 @@ internal class ObservableParser {
         val hasSubclassesFqNames = superclassLinks.values.map { it.first }.toSet()
         val stopAtFqNames = if (traceInheritance) allObservableFqNames else emptySet()
 
-        val types = mutableListOf<ObservableTypeDecl>()
+        // Order superclasses before subclasses (depth ascending, then FQ name) so each subclass
+        // sees every member (declared or inherited from non-traced interfaces) already on its ancestors.
+        fun inheritanceDepth(fqName: String): Int {
+            var depth = 0
+            var cur = superclassLinks[fqName]?.first
+            val seen = mutableSetOf(fqName)
+            while (cur != null && seen.add(cur)) {
+                depth++
+                cur = superclassLinks[cur]?.first
+            }
+            return depth
+        }
 
-        for (decl in allObservableDecls) {
+        val orderedDecls = allObservableDecls.sortedWith(
+            compareBy<ScannedTypeDecl> { inheritanceDepth(it.fqName) }.thenBy { it.fqName },
+        )
+        val types = mutableListOf<ObservableTypeDecl>()
+        val typesByFqName = linkedMapOf<String, ObservableTypeDecl>()
+
+        for (decl in orderedDecls) {
             val isTraced = decl.fqName !in directValidFqNames
             val isAbstract = "abstract" in decl.modifiers
             val superLink = superclassLinks[decl.fqName]
@@ -148,15 +165,21 @@ internal class ObservableParser {
                 var ancFq: String? = superFq
                 val seenAnc = mutableSetOf<String>()
                 while (ancFq != null && seenAnc.add(ancFq)) {
-                    val ancDecl = byFqName[ancFq] ?: break
-                    for (p in ancDecl.properties) {
-                        if (effectivePropertyVisibility(ancDecl, p, byFqName, bySimpleName) == Visibility.PUBLIC) {
-                            ancestorPropNames += p.name
+                    val ancType = typesByFqName[ancFq]
+                    if (ancType != null) {
+                        for (p in ancType.properties) ancestorPropNames += p.name
+                        for (f in ancType.functions) ancestorFunctionKeys += f.name to f.params.size
+                    } else {
+                        val ancDecl = byFqName[ancFq] ?: break
+                        for (p in ancDecl.properties) {
+                            if (effectivePropertyVisibility(ancDecl, p, byFqName, bySimpleName) == Visibility.PUBLIC) {
+                                ancestorPropNames += p.name
+                            }
                         }
-                    }
-                    for (f in ancDecl.functions) {
-                        if (effectiveFunctionVisibility(ancDecl, f, byFqName, bySimpleName) == Visibility.PUBLIC) {
-                            ancestorFunctionKeys += f.name to f.params.size
+                        for (f in ancDecl.functions) {
+                            if (effectiveFunctionVisibility(ancDecl, f, byFqName, bySimpleName) == Visibility.PUBLIC) {
+                                ancestorFunctionKeys += f.name to f.params.size
+                            }
                         }
                     }
                     ancFq = superclassLinks[ancFq]?.first
@@ -285,7 +308,7 @@ internal class ObservableParser {
                 else -> decl.primaryConstructorParams
             }
 
-            types += ObservableTypeDecl(
+            val built = ObservableTypeDecl(
                 simpleName = decl.simpleName,
                 packageName = decl.packageName,
                 enclosingNames = decl.enclosingNames,
@@ -308,22 +331,11 @@ internal class ObservableParser {
                 superclassIsAutoCloseable = superclassIsAutoCloseable,
                 isTracedSuperclass = isTraced,
             )
+            types += built
+            typesByFqName[decl.fqName] = built
         }
 
-        // Order superclasses before subclasses (depth ascending, then FQ name).
-        fun inheritanceDepth(fqName: String): Int {
-            var depth = 0
-            var cur = superclassLinks[fqName]?.first
-            val seen = mutableSetOf(fqName)
-            while (cur != null && seen.add(cur)) {
-                depth++
-                cur = superclassLinks[cur]?.first
-            }
-            return depth
-        }
-
-        val sortedTypes = types.sortedWith(compareBy<ObservableTypeDecl> { inheritanceDepth(it.fqName) }.thenBy { it.fqName })
-        return ObservableScanResult(types = sortedTypes, errors = errors)
+        return ObservableScanResult(types = types, errors = errors)
     }
 
     /** Whether [decl] inherits, directly or through scanned types, from a type named in [baseClasses]. */

@@ -10,6 +10,7 @@ import com.fathy.kotlinswiftsupport.model.KDocIndex
 import com.fathy.kotlinswiftsupport.model.BridgedValueClassSpec
 import com.fathy.kotlinswiftsupport.model.FlowOwner
 import com.fathy.kotlinswiftsupport.model.KotlinEnumDecl
+import com.fathy.kotlinswiftsupport.model.KotlinTypeRef
 import com.fathy.kotlinswiftsupport.model.BridgedKotlinTypeMap
 import com.fathy.kotlinswiftsupport.model.ObservableScanResult
 import com.fathy.kotlinswiftsupport.model.ObservableType
@@ -790,12 +791,109 @@ class SwiftSupportPipeline(
         var suspendUsesTypedError = false
         var observableSuspendContext: ObservableSuspendContext? = null
         if (settings.suspendFunctions.enabled) {
+            val observableTypesByFqName = observableScan.types.associateBy { it.fqName }
+            val tracedObservableFqNames = if (settings.observables.enabled && settings.observables.traceInheritance) {
+                observableScan.types.filter { it.hasObservableSubclasses }.map { it.fqName }.toSet()
+            } else {
+                emptySet()
+            }
+            val observableAncestorsByFqName = if (tracedObservableFqNames.isNotEmpty()) {
+                observableScan.types.associate { type ->
+                    val ancestors = buildSet {
+                        var cur = type.observableSuperclassFqName
+                        while (cur != null && add(cur)) {
+                            cur = observableTypesByFqName[cur]?.observableSuperclassFqName
+                        }
+                    }
+                    type.fqName to ancestors
+                }
+            } else {
+                emptyMap()
+            }
+
+            fun canEmitSwiftWhereConstraints(
+                ownerFq: String,
+                constraints: Map<String, List<KotlinTypeRef>>,
+            ): Boolean {
+                val ownerType = observableTypesByFqName[ownerFq] ?: return false
+                val ownerFoundation = if (
+                    ownerType.simpleName in foundationExcludes ||
+                    ownerType.relativeQualifiedName in foundationExcludes ||
+                    ownerFq in foundationExcludes
+                ) {
+                    FoundationConfig.DISABLED
+                } else {
+                    foundationConfig
+                }
+                for ((_, bounds) in constraints) {
+                    for (bound in bounds) {
+                        if (bound.name == "Any" || bound.name == "kotlin.Any") return false
+                        if (bound.isNullable || bound.typeArguments.isNotEmpty()) return false
+                        if (ObservableGenerator.isNonObjCSwiftType(
+                                ref = bound,
+                                bitSize = bitSize,
+                                ownerFoundation = ownerFoundation,
+                                hiddenSealedEnumMap = hiddenSealedEnumMap,
+                                hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                                valueClassMap = valueClassMap,
+                            )
+                        ) {
+                            return false
+                        }
+                    }
+                }
+                fun substitute(ref: KotlinTypeRef, map: Map<String, KotlinTypeRef>): KotlinTypeRef {
+                    map[ref.name]?.let { rep -> return rep.copy(isNullable = rep.isNullable || ref.isNullable) }
+                    return ref.copy(typeArguments = ref.typeArguments.map { substitute(it, map) })
+                }
+                for (candidate in observableScan.types) {
+                    if (candidate.typeParameters.isNotEmpty()) continue
+                    var cur = candidate
+                    var subs = emptyMap<String, KotlinTypeRef>()
+                    val seen = mutableSetOf(cur.fqName)
+                    while (true) {
+                        val supFq = cur.observableSuperclassFqName ?: break
+                        val sup = observableTypesByFqName[supFq] ?: break
+                        if (!seen.add(supFq)) break
+                        val resolvedArgs = cur.observableSuperclassTypeArguments.map { substitute(it, subs) }
+                        if (supFq == ownerFq) {
+                            ownerType.typeParameters.forEachIndexed { idx, paramName ->
+                                if (paramName !in constraints) return@forEachIndexed
+                                val arg = resolvedArgs.getOrNull(idx) ?: return@forEachIndexed
+                                if (arg.isNullable || ObservableGenerator.isNonObjCSwiftType(
+                                        ref = arg,
+                                        bitSize = bitSize,
+                                        ownerFoundation = ownerFoundation,
+                                        hiddenSealedEnumMap = hiddenSealedEnumMap,
+                                        hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+                                        valueClassMap = valueClassMap,
+                                    )
+                                ) {
+                                    return false
+                                }
+                            }
+                            break
+                        }
+                        subs = buildMap {
+                            sup.typeParameters.forEachIndexed { idx, paramName ->
+                                resolvedArgs.getOrNull(idx)?.let { put(paramName, it) }
+                            }
+                        }
+                        cur = sup
+                    }
+                }
+                return true
+            }
+
             val suspendScan = suspendParser.parseSources(
                 sources = scannedSources,
                 exclude = settings.suspendFunctions.exclude.toSet(),
                 memberFunctionRenames = cleanNamingResult.memberFunctionRenames,
                 topLevelSuspendFunctionRenames = cleanNamingResult.topLevelSuspendFunctionRenames,
                 extensionSuspendFunctionRenames = cleanNamingResult.extensionSuspendFunctionRenames,
+                tracedObservableFqNames = tracedObservableFqNames,
+                observableAncestorsByFqName = observableAncestorsByFqName,
+                canEmitSwiftWhereConstraints = ::canEmitSwiftWhereConstraints,
             )
             val suspendGenerator = SuspendFunctionGenerator(
                 objcPrefix = objcPrefix,
@@ -813,7 +911,6 @@ class SwiftSupportPipeline(
                 eitherTypeMap = eitherTypeMap,
                 suspendEitherStyle = SuspendEitherStyle.parse(settings.resultsAndThrows.suspendEitherStyle),
             )
-            observableSuspendContext = ObservableSuspendContext(suspendGenerator, suspendScan)
             val suspendArtifacts = suspendGenerator.generate(
                 scanResult = suspendScan,
                 hierarchies = filteredHierarchies,
@@ -828,6 +925,12 @@ class SwiftSupportPipeline(
                 usedFoundationTypes = usedFoundationTypes,
                 useKotlinxDatetimeInstant = useKotlinxDatetimeInstant,
                 kdoc = kdocIndex,
+                observableAncestorsByFqName = observableAncestorsByFqName,
+            )
+            observableSuspendContext = ObservableSuspendContext(
+                generator = suspendGenerator,
+                scan = suspendScan,
+                genericBridgeIds = suspendArtifacts.genericBridgeIds,
             )
             suspendArtifacts.swiftFile?.let { generated += it }
             if (kotlinGeneratedDir != null) {
@@ -919,6 +1022,7 @@ class SwiftSupportPipeline(
             interfaceNames = parsedSealed.interfaceNames,
             hiddenSealedEnumMap = hiddenSealedEnumMap,
             hiddenKotlinEnumMap = hiddenKotlinEnumMap,
+            subtypeHiddenSwiftNames = subtypeHiddenSwiftNames,
             renamedTypeMap = renamedTypeMap,
             valueClassMap = valueClassMap,
             apiNotes = apiNotes,
